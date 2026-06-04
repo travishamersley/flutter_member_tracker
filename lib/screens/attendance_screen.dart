@@ -705,10 +705,23 @@ class _ActiveClassScreenState extends State<ActiveClassScreen> {
   }
 
   Future<void> _showGradeDialog(BuildContext context, dynamic member) async {
-    String? selectedGradeId = widget.controller.gradeLevels.first.id;
+    String? selectedGradeId = widget.controller.gradeLevels.isNotEmpty ? widget.controller.gradeLevels.first.id : null;
     final notesController = TextEditingController();
     final areasController = TextEditingController();
     final feeController = TextEditingController(text: "0.00");
+    Map<String, String> techniqueRatings = {};
+
+    void _initRatings(String gradeId) {
+      techniqueRatings.clear();
+      final grade = widget.controller.gradeLevels.firstWhere((g) => g.id == gradeId, orElse: () => GradeLevel(id: '', name: ''));
+      for (var t in grade.techniques) {
+        techniqueRatings[t] = "Not demonstrated";
+      }
+    }
+
+    if (selectedGradeId != null) {
+      _initRatings(selectedGradeId!);
+    }
 
     await showDialog(
       context: context,
@@ -730,8 +743,50 @@ class _ActiveClassScreenState extends State<ActiveClassScreen> {
                           child: Text(g.name),
                         );
                       }).toList(),
-                      onChanged: (val) => setDialogState(() => selectedGradeId = val),
+                      onChanged: (val) {
+                        if (val != null) {
+                          setDialogState(() {
+                            selectedGradeId = val;
+                            _initRatings(val);
+                          });
+                        }
+                      },
                     ),
+                    const SizedBox(height: 8),
+                    if (selectedGradeId != null)
+                      ...(() {
+                        final grade = widget.controller.gradeLevels.firstWhere(
+                          (g) => g.id == selectedGradeId, 
+                          orElse: () => GradeLevel(id: '', name: ''),
+                        );
+                        if (grade.techniques.isEmpty) return [const SizedBox.shrink()];
+                        
+                        return [
+                          const Divider(),
+                          const Text("Techniques Rating", style: TextStyle(fontWeight: FontWeight.bold)),
+                          ...grade.techniques.map((t) {
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 8.0),
+                              child: DropdownButtonFormField<String>(
+                                value: techniqueRatings[t] ?? "Not demonstrated",
+                                decoration: InputDecoration(labelText: t, isDense: true),
+                                items: const [
+                                  DropdownMenuItem(value: "Not demonstrated", child: Text("Not demonstrated")),
+                                  DropdownMenuItem(value: "Needs improvement", child: Text("Needs improvement")),
+                                  DropdownMenuItem(value: "Acceptable", child: Text("Acceptable")),
+                                  DropdownMenuItem(value: "Exceeds required", child: Text("Exceeds required")),
+                                ],
+                                onChanged: (val) {
+                                  if (val != null) {
+                                    setDialogState(() => techniqueRatings[t] = val);
+                                  }
+                                },
+                              ),
+                            );
+                          }),
+                          const Divider(),
+                        ];
+                      })(),
                     const SizedBox(height: 8),
                     TextField(
                       controller: feeController,
@@ -768,6 +823,7 @@ class _ActiveClassScreenState extends State<ActiveClassScreen> {
                         notes: notesController.text.trim(),
                         areasOfImprovement: areasController.text.trim(),
                         feeAmount: fee,
+                        techniqueRatings: techniqueRatings,
                         classSessionId: widget.session.id, // Links grade to this session
                       );
                       if (ctx.mounted) Navigator.pop(ctx);

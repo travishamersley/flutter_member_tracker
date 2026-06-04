@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:membership_tracker/controllers/club_controller.dart';
 import 'package:membership_tracker/screens/lock_screen.dart';
 import 'package:membership_tracker/theme.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_quill/flutter_quill.dart' as quill;
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -26,6 +28,12 @@ class MainApp extends StatelessWidget {
           title: 'Dojo Manager',
           theme: AppTheme.darkTheme,
           home: LockScreen(controller: controller),
+          localizationsDelegates: const [
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+            quill.FlutterQuillLocalizations.delegate,
+          ],
         );
       },
     );

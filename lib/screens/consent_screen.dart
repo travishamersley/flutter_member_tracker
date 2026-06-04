@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:camera_linux/camera_linux.dart';
+import 'package:flutter_quill/flutter_quill.dart' as quill;
 class ConsentScreen extends StatefulWidget {
   final String documentText;
 
@@ -28,9 +29,26 @@ class _ConsentScreenState extends State<ConsentScreen> {
   Timer? _linuxPreviewTimer;
   Uint8List? _linuxPreviewFrame;
 
+  late quill.QuillController _quillController;
+
   @override
   void initState() {
     super.initState();
+    try {
+      final decoded = jsonDecode(widget.documentText);
+      _quillController = quill.QuillController(
+        document: quill.Document.fromJson(decoded),
+        selection: const TextSelection.collapsed(offset: 0),
+        readOnly: true,
+      );
+    } catch (_) {
+      final doc = quill.Document()..insert(0, widget.documentText);
+      _quillController = quill.QuillController(
+        document: doc,
+        selection: const TextSelection.collapsed(offset: 0),
+        readOnly: true,
+      );
+    }
     _initCamera();
   }
 
@@ -145,11 +163,15 @@ class _ConsentScreenState extends State<ConsentScreen> {
         child: Column(
           children: [
           Expanded(
-            child: SingleChildScrollView(
+            child: Container(
               padding: const EdgeInsets.all(16),
-              child: Text(
-                widget.documentText,
-                style: const TextStyle(fontSize: 14),
+              child: quill.QuillEditor.basic(
+                controller: _quillController,
+                config: const quill.QuillEditorConfig(
+                  expands: true,
+                  padding: EdgeInsets.zero,
+                  showCursor: false,
+                ),
               ),
             ),
           ),

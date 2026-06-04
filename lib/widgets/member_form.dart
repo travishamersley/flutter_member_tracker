@@ -287,6 +287,30 @@ class _MemberFormState extends State<MemberForm> {
                         ),
                       ),
                     ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.draw),
+                    label: const Text("Update Signature"),
+                    onPressed: () async {
+                      final result = await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => ConsentScreen(documentText: widget.controller.consentDocumentText),
+                        ),
+                      );
+                      if (result != null && result is Map) {
+                        setState(() {
+                          _consentSigned = true;
+                          _consentSignaturePath = result['signaturePath'];
+                          _consentPhotoPath = result['photoPath'];
+                          _consentDate = result['date'];
+                        });
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text("Signature updated successfully!")),
+                        );
+                      }
+                    },
+                  ),
                 ],
               )
             else

@@ -255,12 +255,22 @@ class ClubController extends ChangeNotifier {
     await _saveLocal();
   }
 
+  Future<void> updateGradeLevel(GradeLevel gradeLevel) async {
+    final index = gradeLevels.indexWhere((g) => g.id == gradeLevel.id);
+    if (index != -1) {
+      gradeLevels[index] = gradeLevel;
+      await _saveLocal();
+      notifyListeners();
+    }
+  }
+
   Future<void> recordGrading({
     required String memberId,
     required String gradeId,
     required String notes,
     required String areasOfImprovement,
     required double feeAmount,
+    Map<String, String> techniqueRatings = const {},
     String? classSessionId,
   }) async {
     final grade = gradeLevels.firstWhere(
@@ -273,6 +283,7 @@ class ClubController extends ChangeNotifier {
       gradeId: gradeId,
       notes: notes,
       areasOfImprovement: areasOfImprovement,
+      techniqueRatings: techniqueRatings,
     );
     studentGrades.add(studentGrade);
 
@@ -407,6 +418,17 @@ class ClubController extends ChangeNotifier {
       members[index] = member;
       await _saveLocal();
     }
+  }
+
+  Future<void> deleteMember(String memberId) async {
+    members.removeWhere((m) => m.id == memberId);
+    // Optionally remove related data like attendance and transactions, or leave them for historical record.
+    // Given the simplicity, we'll just remove the member for now, but keeping related records might cause orphan references.
+    // For safety, let's also remove their attendance and transactions.
+    transactions.removeWhere((t) => t.memberId == memberId);
+    attendance.removeWhere((a) => a.memberId == memberId);
+    studentGrades.removeWhere((g) => g.memberId == memberId);
+    await _saveLocal();
   }
 
   // Developer Features

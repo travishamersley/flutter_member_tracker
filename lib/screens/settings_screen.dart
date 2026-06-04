@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:membership_tracker/controllers/club_controller.dart';
 import 'package:membership_tracker/models.dart';
+import 'dart:convert';
+import 'package:flutter_quill/flutter_quill.dart' as quill;
 
 const bool kEnableDevControls = true; // Feature flag for developer features
 
@@ -14,108 +16,168 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  final _consentDocController = TextEditingController();
+  late quill.QuillController _quillController;
 
   @override
   void initState() {
     super.initState();
-    _consentDocController.text = widget.controller.consentDocumentText;
+    try {
+      final decoded = jsonDecode(widget.controller.consentDocumentText);
+      _quillController = quill.QuillController(
+        document: quill.Document.fromJson(decoded),
+        selection: const TextSelection.collapsed(offset: 0),
+      );
+    } catch (_) {
+      final doc = quill.Document()..insert(0, widget.controller.consentDocumentText);
+      _quillController = quill.QuillController(
+        document: doc,
+        selection: const TextSelection.collapsed(offset: 0),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text("App Settings")),
-      body: SafeArea(
-        child: SingleChildScrollView(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    return DefaultTabController(
+      length: kEnableDevControls ? 3 : 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text("App Settings"),
+          bottom: TabBar(
+            tabs: [
+              const Tab(text: "General"),
+              const Tab(text: "Gradings"),
+              if (kEnableDevControls) const Tab(text: "Advanced"),
+            ],
+          ),
+        ),
+        body: TabBarView(
           children: [
-            _buildPriceRules(context),
-            const SizedBox(height: 24),
-            const Text(
-              "Consent Document Text",
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.blueAccent),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _consentDocController,
-              maxLines: 15,
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
-                hintText: "Enter the legal consent documentation here...",
-              ),
-            ),
-            const SizedBox(height: 24),
-            SizedBox(
-              width: double.infinity,
-              height: 50,
-              child: ElevatedButton(
-                onPressed: () async {
-                  await widget.controller.updateConsentDoc(_consentDocController.text);
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text("Settings saved successfully!")),
-                    );
-                    Navigator.pop(context);
-                  }
-                },
-                child: const Text("Save Settings"),
-              ),
-            ),
-            if (kEnableDevControls) ...[
-              const SizedBox(height: 32),
-              const Divider(),
-              const SizedBox(height: 16),
-              const Text(
-                "Developer Controls",
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.redAccent),
-              ),
-              const SizedBox(height: 8),
-              SizedBox(
-                width: double.infinity,
-                height: 50,
-                child: OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.redAccent,
-                    side: const BorderSide(color: Colors.redAccent),
+            // General Tab
+            SingleChildScrollView(
+              padding: const EdgeInsets.all(16.0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _buildPriceRules(context),
+                  const SizedBox(height: 24),
+                  const Text(
+                    "Consent Document Text",
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.blueAccent),
                   ),
-                  onPressed: () async {
-                    final confirm = await showDialog<bool>(
-                      context: context,
-                      builder: (ctx) => AlertDialog(
-                        title: const Text("Clear Data?"),
-                        content: const Text("This will remove all classes, attendance, and payments. People will be kept. Proceed?"),
-                        actions: [
-                          TextButton(
-                            onPressed: () => Navigator.pop(ctx, false),
-                            child: const Text("Cancel"),
+                  const SizedBox(height: 8),
+                  Container(
+                    decoration: BoxDecoration(
+                      border: Border.all(color: Colors.grey),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Column(
+                      children: [
+                        quill.QuillSimpleToolbar(
+                          controller: _quillController,
+                          config: const quill.QuillSimpleToolbarConfig(
+                            showFontFamily: false,
+                            showFontSize: false,
                           ),
-                          ElevatedButton(
-                            style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
-                            onPressed: () => Navigator.pop(ctx, true),
-                            child: const Text("Clear"),
+                        ),
+                        Container(
+                          height: 250,
+                          padding: const EdgeInsets.all(8),
+                          child: quill.QuillEditor.basic(
+                            controller: _quillController,
+                            config: const quill.QuillEditorConfig(
+                              placeholder: "Enter the legal consent documentation here...",
+                              expands: false,
+                              padding: EdgeInsets.zero,
+                            ),
                           ),
-                        ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 50,
+                    child: ElevatedButton(
+                      onPressed: () async {
+                        final jsonStr = jsonEncode(_quillController.document.toDelta().toJson());
+                        await widget.controller.updateConsentDoc(jsonStr);
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text("Settings saved successfully!")),
+                          );
+                        }
+                      },
+                      child: const Text("Save Consent Doc"),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            
+            // Gradings Tab
+            SingleChildScrollView(
+              padding: const EdgeInsets.all(16.0),
+              child: _buildGradeLevels(context),
+            ),
+            
+            // Advanced Tab
+            if (kEnableDevControls)
+              SingleChildScrollView(
+                padding: const EdgeInsets.all(16.0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      "Developer Controls",
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.redAccent),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 50,
+                      child: OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.redAccent,
+                          side: const BorderSide(color: Colors.redAccent),
+                        ),
+                        onPressed: () async {
+                          final confirm = await showDialog<bool>(
+                            context: context,
+                            builder: (ctx) => AlertDialog(
+                              title: const Text("Clear Data?"),
+                              content: const Text("This will remove all classes, attendance, and payments. People will be kept. Proceed?"),
+                              actions: [
+                                TextButton(
+                                  onPressed: () => Navigator.pop(ctx, false),
+                                  child: const Text("Cancel"),
+                                ),
+                                ElevatedButton(
+                                  style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
+                                  onPressed: () => Navigator.pop(ctx, true),
+                                  child: const Text("Clear"),
+                                ),
+                              ],
+                            ),
+                          );
+                          if (confirm == true) {
+                            await widget.controller.clearClassesAndPayments();
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text("Classes and payment info cleared.")),
+                              );
+                            }
+                          }
+                        },
+                        child: const Text("Clear Classes & Payments"),
                       ),
-                    );
-                    if (confirm == true) {
-                      await widget.controller.clearClassesAndPayments();
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text("Classes and payment info cleared.")),
-                        );
-                      }
-                    }
-                  },
-                  child: const Text("Clear Classes & Payments"),
+                    ),
+                  ],
                 ),
               ),
-            ],
           ],
         ),
-      ),
       ),
     );
   }
@@ -238,5 +300,157 @@ class _SettingsScreenState extends State<SettingsScreen> {
         );
       });
     });
+  }
+
+  Widget _buildGradeLevels(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          "Grade Levels Configuration",
+          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18, color: Colors.blueAccent),
+        ),
+        const SizedBox(height: 8),
+        if (widget.controller.gradeLevels.isEmpty)
+          const Text("No Grade Levels configured.")
+        else
+          ...widget.controller.gradeLevels.map((grade) {
+            return ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.star, color: Colors.amber),
+              title: Text(grade.name),
+              subtitle: Text("${grade.techniques.length} techniques"),
+              trailing: const Icon(Icons.edit),
+              onTap: () => _showEditGradeDialog(context, grade),
+            );
+          }),
+        const SizedBox(height: 8),
+        ElevatedButton.icon(
+          onPressed: () => _showAddGradeDialog(context),
+          icon: const Icon(Icons.add),
+          label: const Text("Add Grade Level"),
+        )
+      ],
+    );
+  }
+
+  Future<void> _showEditGradeDialog(BuildContext context, GradeLevel grade) async {
+    final nameCtrl = TextEditingController(text: grade.name);
+    final techniqueCtrl = TextEditingController();
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          return AlertDialog(
+            title: const Text("Edit Grade Level"),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(labelText: "Grade Name"),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text("Techniques:", style: TextStyle(fontWeight: FontWeight.bold)),
+                  if (grade.techniques.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 8.0),
+                      child: Text("No techniques added yet."),
+                    )
+                  else
+                    ListView.builder(
+                      shrinkWrap: true,
+                      itemCount: grade.techniques.length,
+                      itemBuilder: (context, index) {
+                        return ListTile(
+                          title: Text(grade.techniques[index]),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.delete, color: Colors.red),
+                            onPressed: () {
+                              setDialogState(() {
+                                grade.techniques.removeAt(index);
+                              });
+                            },
+                          ),
+                        );
+                      },
+                    ),
+                  const Divider(),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: techniqueCtrl,
+                          decoration: const InputDecoration(labelText: "New Technique"),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.add),
+                        onPressed: () {
+                          if (techniqueCtrl.text.trim().isNotEmpty) {
+                            setDialogState(() {
+                              grade.techniques.add(techniqueCtrl.text.trim());
+                              techniqueCtrl.clear();
+                            });
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              ElevatedButton(
+                onPressed: () async {
+                  grade.name = nameCtrl.text.trim();
+                  await widget.controller.updateGradeLevel(grade);
+                  if (ctx.mounted) Navigator.pop(ctx);
+                  setState(() {});
+                },
+                child: const Text("Save & Close"),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _showAddGradeDialog(BuildContext context) async {
+    final gradeNameController = TextEditingController();
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text("Add Grade Level"),
+        content: TextField(
+          controller: gradeNameController,
+          decoration: const InputDecoration(labelText: "Grade Name (e.g., Yellow Belt)"),
+          autofocus: true,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text("Cancel"),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              if (gradeNameController.text.trim().isNotEmpty) {
+                await widget.controller.addGradeLevel(gradeNameController.text.trim());
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx);
+                setState(() {});
+              }
+            },
+            child: const Text("Add"),
+          ),
+        ],
+      ),
+    );
   }
 }

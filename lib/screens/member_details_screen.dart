@@ -1,7 +1,10 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:membership_tracker/controllers/club_controller.dart';
 import 'package:membership_tracker/models.dart';
 import 'package:membership_tracker/widgets/member_form.dart';
+import 'dart:convert';
+import 'package:flutter_quill/flutter_quill.dart' as quill;
 
 class MemberDetailsScreen extends StatefulWidget {
   final ClubController controller;
@@ -18,31 +21,40 @@ class MemberDetailsScreen extends StatefulWidget {
 }
 
 class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
+  Member get _member => widget.controller.members.firstWhere(
+    (m) => m.id == widget.member.id,
+    orElse: () => widget.member,
+  );
+
   @override
   Widget build(BuildContext context) {
     // Re-fetch balance
-    final balance = widget.controller.getMemberBalance(widget.member.id);
+    final balance = widget.controller.getMemberBalance(_member.id);
 
     // History
     final transactions =
         widget.controller.transactions
-            .where((t) => t.memberId == widget.member.id)
+            .where((t) => t.memberId == _member.id)
             .toList()
           ..sort((a, b) => b.date.compareTo(a.date)); // Descending
 
     final attendance =
         widget.controller.attendance
-            .where((a) => a.memberId == widget.member.id)
+            .where((a) => a.memberId == _member.id)
             .toList()
           ..sort((a, b) => b.date.compareTo(a.date)); // Descending
 
     return Scaffold(
       appBar: AppBar(
-        title: Text("${widget.member.firstName} ${widget.member.lastName}"),
+        title: Text("${_member.firstName} ${_member.lastName}"),
         actions: [
           IconButton(
             icon: const Icon(Icons.edit),
             onPressed: () => _showEditMemberDialog(context),
+          ),
+          IconButton(
+            icon: const Icon(Icons.delete, color: Colors.redAccent),
+            onPressed: () => _showDeleteConfirmationDialog(context),
           ),
         ],
       ),
@@ -89,8 +101,8 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
             radius: 40,
             backgroundColor: Theme.of(context).primaryColor,
             child: Text(
-              (widget.member.firstName.isNotEmpty ? widget.member.firstName[0] : '') +
-              (widget.member.lastName.isNotEmpty ? widget.member.lastName[0] : ''),
+              (_member.firstName.isNotEmpty ? _member.firstName[0] : '') +
+              (_member.lastName.isNotEmpty ? _member.lastName[0] : ''),
               style: const TextStyle(
                 fontSize: 32,
                 color: Colors.black,
@@ -154,7 +166,7 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
 
   Widget _buildGradingsTab() {
     final studentGrades = widget.controller.studentGrades
-        .where((g) => g.memberId == widget.member.id)
+        .where((g) => g.memberId == _member.id)
         .toList()
       ..sort((a, b) => b.date.compareTo(a.date));
 
@@ -212,7 +224,7 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
 
   Widget _buildProfileTab() {
     final studentGrades = widget.controller.studentGrades
-        .where((g) => g.memberId == widget.member.id)
+        .where((g) => g.memberId == _member.id)
         .toList()
       ..sort((a, b) => b.date.compareTo(a.date));
 
@@ -236,34 +248,34 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
             _infoRow("Current Grade", currentGradeName),
             _infoRow(
               "Date of Birth",
-              widget.member.dob.toIso8601String().split('T').first,
+              _member.dob.toIso8601String().split('T').first,
             ),
-            _infoRow("Age", widget.member.age.toString()),
-            if (widget.member.age < 18)
-              _infoRow("Legal Guardian", widget.member.legalGuardian ?? "N/A"),
-            _infoRow("Address", widget.member.address),
-            _infoRow("Email", widget.member.email),
-            _infoRow("Heard About", widget.member.heardAbout),
+            _infoRow("Age", _member.age.toString()),
+            if (_member.age < 18)
+              _infoRow("Legal Guardian", _member.legalGuardian ?? "N/A"),
+            _infoRow("Address", _member.address),
+            _infoRow("Email", _member.email),
+            _infoRow("Heard About", _member.heardAbout),
 
             _sectionHeader("Contact Info"),
-            _infoRow("Mobile", widget.member.mobile),
+            _infoRow("Mobile", _member.mobile),
             _infoRow(
               "Home Phone",
-              widget.member.homePhone.isNotEmpty
-                  ? widget.member.homePhone
+              _member.homePhone.isNotEmpty
+                  ? _member.homePhone
                   : "N/A",
             ),
-            _infoRow("Emergency Contact", widget.member.emergencyContact),
+            _infoRow("Emergency Contact", _member.emergencyContact),
 
             _sectionHeader("Medical History"),
             // Display as chips or list
-            if (widget.member.medicalHistory.toString() == "None")
+            if (_member.medicalHistory.toString() == "None")
               const Text("None", style: TextStyle(color: Colors.white70))
             else
               Wrap(
                 spacing: 8.0,
                 runSpacing: 4.0,
-                children: widget.member.medicalHistory
+                children: _member.medicalHistory
                     .toString()
                     .split(", ")
                     .map((condition) {
@@ -272,10 +284,10 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
                     .toList(),
               ),
 
-            if (widget.member.hasBeenSuspended) ...[
+            if (_member.hasBeenSuspended) ...[
               _sectionHeader("Suspension Details"),
               Text(
-                widget.member.suspendedDetails ?? "No details provided.",
+                _member.suspendedDetails ?? "No details provided.",
                 style: const TextStyle(color: Colors.redAccent),
               ),
             ],
@@ -283,8 +295,19 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
             _sectionHeader("Consent"),
             _infoRow(
               "Signed Consent Form",
-              widget.member.consentSigned ? "Yes" : "No",
+              _member.consentSigned ? "Yes" : "No",
             ),
+            if (_member.consentSigned)
+              Padding(
+                padding: const EdgeInsets.only(top: 8.0),
+                child: Center(
+                  child: ElevatedButton.icon(
+                    icon: const Icon(Icons.description),
+                    label: const Text("View Signed Agreement"),
+                    onPressed: () => _showSignedAgreementDialog(context),
+                  ),
+                ),
+              ),
 
             const Divider(height: 32),
             _buildFamilySection(),
@@ -302,7 +325,7 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
   }
 
   Widget _buildFamilySection() {
-    final familyId = widget.member.familyGroupId;
+    final familyId = _member.familyGroupId;
     final List<Member> familyMembers = [];
 
     if (familyId != null && familyId.isNotEmpty) {
@@ -365,7 +388,7 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
                   style: TextStyle(color: Colors.redAccent),
                 ),
                 onPressed: () async {
-                  await widget.controller.removeFromFamilyGroup(widget.member);
+                  await widget.controller.removeFromFamilyGroup(_member);
                   setState(() {});
                 },
               ),
@@ -382,7 +405,7 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
         .where(
           (m) =>
               (m.familyGroupId == null || m.familyGroupId!.isEmpty) &&
-              m.id != widget.member.id,
+              m.id != _member.id,
         )
         .toList();
 
@@ -429,7 +452,7 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
                           .toList();
                       if (membersToAdd.isNotEmpty) {
                         await widget.controller.createFamilyGroup(
-                          widget.member,
+                          _member,
                           membersToAdd,
                         );
                         if (!ctx.mounted) return;
@@ -453,7 +476,7 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
         .where(
           (m) =>
               (m.familyGroupId == null || m.familyGroupId!.isEmpty) &&
-              m.id != widget.member.id,
+              m.id != _member.id,
         )
         .toList();
 
@@ -581,7 +604,7 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
               final amount = double.tryParse(amountController.text);
               if (amount != null) {
                 await widget.controller.recordPayment(
-                  widget.member.id,
+                  _member.id,
                   amount,
                   descriptionController.text,
                 );
@@ -604,7 +627,7 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
         builder: (context) => Scaffold(
           appBar: AppBar(title: const Text("Edit Member")),
           body: MemberForm(
-            existingMember: widget.member,
+            existingMember: _member,
             controller: widget.controller,
             onSubmit: (updatedMember) async {
               await widget.controller.updateMember(updatedMember);
@@ -614,6 +637,143 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
             },
           ),
         ),
+      ),
+    );
+  }
+
+  void _showSignedAgreementDialog(BuildContext context) {
+    quill.QuillController qController;
+    try {
+      final decoded = jsonDecode(_member.consentDocText ?? "");
+      qController = quill.QuillController(
+        document: quill.Document.fromJson(decoded),
+        selection: const TextSelection.collapsed(offset: 0),
+        readOnly: true,
+      );
+    } catch (_) {
+      final doc = quill.Document()..insert(0, _member.consentDocText ?? "No text recorded.");
+      qController = quill.QuillController(
+        document: doc,
+        selection: const TextSelection.collapsed(offset: 0),
+        readOnly: true,
+      );
+    }
+
+    showDialog(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          title: const Text("Signed Agreement"),
+          content: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_member.consentDate != null)
+                  Text("Signed On: ${_member.consentDate!.toLocal().toString().split('.')[0]}", style: const TextStyle(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 16),
+                const Text("Agreement Text:", style: TextStyle(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 8),
+                Container(
+                  height: 200,
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: Colors.grey),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: quill.QuillEditor.basic(
+                    controller: qController,
+                    config: const quill.QuillEditorConfig(
+                      expands: true,
+                      padding: EdgeInsets.zero,
+                      showCursor: false,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text("Signature:", style: TextStyle(fontWeight: FontWeight.bold)),
+                          const SizedBox(height: 8),
+                          if (_member.consentSignaturePath != null && _member.consentSignaturePath!.isNotEmpty)
+                            Container(
+                              color: Colors.white,
+                              child: Image.file(
+                                File(_member.consentSignaturePath!),
+                                height: 80,
+                                fit: BoxFit.contain,
+                                errorBuilder: (context, error, stackTrace) => const Text("Signature image not found"),
+                              ),
+                            )
+                          else
+                            const Text("No signature saved"),
+                        ],
+                      ),
+                    ),
+                    if (_member.consentPhotoPath != null && _member.consentPhotoPath!.isNotEmpty) ...[
+                      const SizedBox(width: 16),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text("Signee Photo:", style: TextStyle(fontWeight: FontWeight.bold)),
+                          const SizedBox(height: 8),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(4),
+                            child: Image.file(
+                              File(_member.consentPhotoPath!),
+                              width: 80,
+                              height: 80,
+                              fit: BoxFit.cover,
+                              errorBuilder: (context, error, stackTrace) => const Text("Photo not found"),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text("Close"),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  void _showDeleteConfirmationDialog(BuildContext context) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text("Delete Member"),
+        content: Text("Are you sure you want to delete ${_member.firstName} ${_member.lastName}? This action cannot be undone."),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text("Cancel"),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+            onPressed: () async {
+              await widget.controller.deleteMember(_member.id);
+              if (!ctx.mounted) return;
+              Navigator.pop(ctx); // Close dialog
+              if (!context.mounted) return;
+              Navigator.pop(context); // Close details screen
+            },
+            child: const Text("Delete", style: TextStyle(color: Colors.white)),
+          ),
+        ],
       ),
     );
   }

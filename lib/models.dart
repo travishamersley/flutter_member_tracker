@@ -514,30 +514,43 @@ class ClassAttendance {
 
 class GradeLevel {
   final String id;
-  final String name;
+  String name;
+  List<String> techniques;
 
   GradeLevel({
     required this.id,
     required this.name,
+    this.techniques = const [],
   });
 
-  factory GradeLevel.create({required String name}) {
+  factory GradeLevel.create({required String name, List<String> techniques = const []}) {
     return GradeLevel(
       id: const Uuid().v4(),
       name: name,
+      techniques: techniques,
     );
   }
 
   factory GradeLevel.fromRow(List<dynamic> row) {
     if (row.length < 2) throw Exception("Invalid row received for GradeLevel");
+    
+    List<String> parsedTechniques = [];
+    if (row.length > 2) {
+      try {
+        final List<dynamic> decoded = jsonDecode(row[2].toString());
+        parsedTechniques = decoded.map((e) => e.toString()).toList();
+      } catch (_) {}
+    }
+
     return GradeLevel(
       id: row[0].toString(),
       name: row[1].toString(),
+      techniques: parsedTechniques,
     );
   }
 
   List<dynamic> toRow() {
-    return [id, name];
+    return [id, name, jsonEncode(techniques)];
   }
 }
 
@@ -548,6 +561,7 @@ class StudentGrade {
   final DateTime date;
   final String notes;
   final String areasOfImprovement;
+  final Map<String, String> techniqueRatings;
 
   StudentGrade({
     required this.id,
@@ -556,6 +570,7 @@ class StudentGrade {
     required this.date,
     this.notes = "",
     this.areasOfImprovement = "",
+    this.techniqueRatings = const {},
   });
 
   factory StudentGrade.create({
@@ -563,6 +578,7 @@ class StudentGrade {
     required String gradeId,
     String notes = "",
     String areasOfImprovement = "",
+    Map<String, String> techniqueRatings = const {},
   }) {
     return StudentGrade(
       id: const Uuid().v4(),
@@ -571,11 +587,21 @@ class StudentGrade {
       date: DateTime.now(),
       notes: notes,
       areasOfImprovement: areasOfImprovement,
+      techniqueRatings: techniqueRatings,
     );
   }
 
   factory StudentGrade.fromRow(List<dynamic> row) {
     if (row.length < 4) throw Exception("Invalid row received for StudentGrade");
+    
+    Map<String, String> parsedRatings = {};
+    if (row.length > 6) {
+      try {
+        final Map<String, dynamic> decoded = jsonDecode(row[6].toString());
+        parsedRatings = decoded.map((k, v) => MapEntry(k, v.toString()));
+      } catch (_) {}
+    }
+
     return StudentGrade(
       id: row[0].toString(),
       memberId: row[1].toString(),
@@ -583,6 +609,7 @@ class StudentGrade {
       date: _parseDate(row[3].toString()) ?? DateTime.now(),
       notes: row.length > 4 ? row[4].toString() : "",
       areasOfImprovement: row.length > 5 ? row[5].toString() : "",
+      techniqueRatings: parsedRatings,
     );
   }
 
@@ -594,6 +621,7 @@ class StudentGrade {
       date.toIso8601String(),
       notes,
       areasOfImprovement,
+      jsonEncode(techniqueRatings),
     ];
   }
 }

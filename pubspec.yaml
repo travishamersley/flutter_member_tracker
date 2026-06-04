@@ -21,6 +21,7 @@ dependencies:
   signature: ^6.3.0
   camera: ^0.12.0+1
   camera_linux: ^0.0.8
+  flutter_quill: ^11.5.0
 
 dev_dependencies:
   flutter_test:
