@@ -93,9 +93,17 @@ This will compile your Dart code to JavaScript and p lace the required assets in
 If you expand the app to other platforms (iOS, Android, Windows, macOS, Linux), you can build them using their respective sub-commands:
 
 **Android APK:**
+
+To build the APK, you can run the standard build command:
 ```bash
 flutter build apk
 ```
+
+If you do not want to leave Developer Mode enabled on Windows (which is required by Flutter's Gradle plugin for symlink creation), you can use the provided PowerShell helper script. It automatically prompts for elevation, turns Developer Mode on, runs the build, and turns Developer Mode back off when finished:
+```powershell
+.\build_android.ps1
+```
+
 
 **iOS (Requires macOS):**
 ```bash
