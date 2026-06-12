@@ -99,6 +99,17 @@ To build the APK, you can run the standard build command:
 flutter build apk
 ```
 
+> [!WARNING]
+> **Data Loss Warning**: Do NOT use `flutter install` to deploy the app to your device if you want to keep your data. `flutter install` uninstalls the existing app first, which deletes all local data (since this is a local-first application). 
+
+**Deploying to a Device (Preserving Data):**
+
+*   **For Development**: Use `flutter run -d <device_id>`. This performs an in-place update with Hot Reload and preserves your local data.
+*   **For Production/Release**: Use `adb` with the `-r` (replace) flag to install the APK you just built:
+    ```bash
+    adb install -r build/app/outputs/flutter-apk/app-release.apk
+    ```
+
 If you do not want to leave Developer Mode enabled on Windows (which is required by Flutter's Gradle plugin for symlink creation), you can use the provided PowerShell helper script. It automatically prompts for elevation, turns Developer Mode on, runs the build, and turns Developer Mode back off when finished:
 ```powershell
 .\build_android.ps1

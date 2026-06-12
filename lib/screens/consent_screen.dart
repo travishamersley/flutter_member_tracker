@@ -10,8 +10,9 @@ import 'package:camera_linux/camera_linux.dart';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
 class ConsentScreen extends StatefulWidget {
   final String documentText;
+  final String signeeName;
 
-  const ConsentScreen({super.key, required this.documentText});
+  const ConsentScreen({super.key, required this.documentText, required this.signeeName});
 
   @override
   State<ConsentScreen> createState() => _ConsentScreenState();
@@ -184,9 +185,18 @@ class _ConsentScreenState extends State<ConsentScreen> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
-                        "Sign Below:",
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.blueAccent),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            widget.signeeName,
+                            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
+                          ),
+                          const Text(
+                            "Sign Below:",
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.blueAccent),
+                          ),
+                        ],
                       ),
                       if (!Platform.isLinux && _cameraController != null && _cameraController!.value.isInitialized)
                         Row(

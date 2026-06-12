@@ -291,25 +291,7 @@ class _MemberFormState extends State<MemberForm> {
                   OutlinedButton.icon(
                     icon: const Icon(Icons.draw),
                     label: const Text("Update Signature"),
-                    onPressed: () async {
-                      final result = await Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => ConsentScreen(documentText: widget.controller.consentDocumentText),
-                        ),
-                      );
-                      if (result != null && result is Map) {
-                        setState(() {
-                          _consentSigned = true;
-                          _consentSignaturePath = result['signaturePath'];
-                          _consentPhotoPath = result['photoPath'];
-                          _consentDate = result['date'];
-                        });
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text("Signature updated successfully!")),
-                        );
-                      }
-                    },
+                    onPressed: () => _handleSignConsent(isUpdate: true),
                   ),
                 ],
               )
@@ -319,25 +301,7 @@ class _MemberFormState extends State<MemberForm> {
                 child: OutlinedButton.icon(
                   icon: const Icon(Icons.draw),
                   label: const Text("Sign Consent Document"),
-                  onPressed: () async {
-                    final result = await Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => ConsentScreen(documentText: widget.controller.consentDocumentText),
-                      ),
-                    );
-                    if (result != null && result is Map) {
-                      setState(() {
-                        _consentSigned = true;
-                        _consentSignaturePath = result['signaturePath'];
-                        _consentPhotoPath = result['photoPath'];
-                        _consentDate = result['date'];
-                      });
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text("Consent signed successfully!")),
-                      );
-                    }
-                  },
+                  onPressed: () => _handleSignConsent(),
                   style: OutlinedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(vertical: 16),
                     foregroundColor: Colors.blueAccent,
@@ -505,6 +469,45 @@ class _MemberFormState extends State<MemberForm> {
             );
 
       widget.onSubmit(member);
+    }
+  }
+
+  void _handleSignConsent({bool isUpdate = false}) async {
+    final firstName = _firstNameController.text.trim();
+    final lastName = _lastNameController.text.trim();
+    final guardian = _legalGuardianController.text.trim();
+
+    if ((firstName.isEmpty || lastName.isEmpty) && guardian.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("You must complete the member details before signing consent")),
+      );
+      return;
+    }
+
+    String signeeName = guardian.isNotEmpty ? guardian : "$firstName $lastName".trim();
+
+    final result = await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ConsentScreen(
+          documentText: widget.controller.consentDocumentText,
+          signeeName: signeeName,
+        ),
+      ),
+    );
+    
+    if (!mounted) return;
+
+    if (result != null && result is Map) {
+      setState(() {
+        _consentSigned = true;
+        _consentSignaturePath = result['signaturePath'];
+        _consentPhotoPath = result['photoPath'];
+        _consentDate = result['date'];
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(isUpdate ? "Signature updated successfully!" : "Consent signed successfully!")),
+      );
     }
   }
 }
