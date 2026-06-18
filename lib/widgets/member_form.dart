@@ -55,6 +55,14 @@ class _MemberFormState extends State<MemberForm> {
   String? _consentPhotoPath;
   DateTime? _consentDate;
 
+  bool _isDirty = false;
+
+  void _markDirty() {
+    if (!_isDirty && mounted) {
+      setState(() => _isDirty = true);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -90,11 +98,69 @@ class _MemberFormState extends State<MemberForm> {
       _otherMedical = med.other;
       _otherMedicalDetailsController.text = med.otherDetails ?? "";
     }
+
+    _firstNameController.addListener(_markDirty);
+    _lastNameController.addListener(_markDirty);
+    _addressController.addListener(_markDirty);
+    _emailController.addListener(_markDirty);
+    _mobileController.addListener(_markDirty);
+    _homePhoneController.addListener(_markDirty);
+    _emergencyContactController.addListener(_markDirty);
+    _suspendedDetailsController.addListener(_markDirty);
+    _heardAboutController.addListener(_markDirty);
+    _legalGuardianController.addListener(_markDirty);
+    _otherMedicalDetailsController.addListener(_markDirty);
+  }
+
+  @override
+  void dispose() {
+    _firstNameController.dispose();
+    _lastNameController.dispose();
+    _addressController.dispose();
+    _emailController.dispose();
+    _mobileController.dispose();
+    _homePhoneController.dispose();
+    _emergencyContactController.dispose();
+    _suspendedDetailsController.dispose();
+    _heardAboutController.dispose();
+    _legalGuardianController.dispose();
+    _otherMedicalDetailsController.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
+    return WillPopScope(
+      onWillPop: () async {
+        if (!_isDirty) return true;
+        final bool? result = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Unsaved Changes'),
+            content: const Text('You have unsaved changes. Do you want to discard them?'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.redAccent, foregroundColor: Colors.white),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Discard'),
+              ),
+              ElevatedButton(
+                onPressed: () {
+                  Navigator.pop(ctx, false);
+                  _submit();
+                },
+                child: const Text('Save'),
+              ),
+            ],
+          ),
+        );
+        return result ?? false;
+      },
+      child: SafeArea(
       child: Form(
       key: _formKey,
       child: SingleChildScrollView(
@@ -185,47 +251,74 @@ class _MemberFormState extends State<MemberForm> {
                 _buildCheckbox(
                   "Back Injury",
                   _backInjury,
-                  (v) => setState(() => _backInjury = v!),
+                  (v) {
+                    setState(() => _backInjury = v!);
+                    _markDirty();
+                  },
                 ),
                 _buildCheckbox(
                   "Hernia",
                   _hernia,
-                  (v) => setState(() => _hernia = v!),
+                  (v) {
+                    setState(() => _hernia = v!);
+                    _markDirty();
+                  },
                 ),
                 _buildCheckbox(
                   "Epilepsy",
                   _epilepsy,
-                  (v) => setState(() => _epilepsy = v!),
+                  (v) {
+                    setState(() => _epilepsy = v!);
+                    _markDirty();
+                  },
                 ),
                 _buildCheckbox(
                   "Allergies",
                   _allergies,
-                  (v) => setState(() => _allergies = v!),
+                  (v) {
+                    setState(() => _allergies = v!);
+                    _markDirty();
+                  },
                 ),
                 _buildCheckbox(
                   "Heart Condition",
                   _heartCondition,
-                  (v) => setState(() => _heartCondition = v!),
+                  (v) {
+                    setState(() => _heartCondition = v!);
+                    _markDirty();
+                  },
                 ),
                 _buildCheckbox(
                   "Physical Disability",
                   _physicalDisability,
-                  (v) => setState(() => _physicalDisability = v!),
+                  (v) {
+                    setState(() => _physicalDisability = v!);
+                    _markDirty();
+                  },
                 ),
                 _buildCheckbox(
                   "Asthma",
                   _asthma,
-                  (v) => setState(() => _asthma = v!),
+                  (v) {
+                    setState(() => _asthma = v!);
+                    _markDirty();
+                  },
                 ),
                 _buildCheckbox(
                   "Psychological",
                   _psychological,
-                  (v) => setState(() => _psychological = v!),
+                  (v) {
+                    setState(() => _psychological = v!);
+                    _markDirty();
+                  },
                 ),
                 _buildCheckbox(
                   "Other",
                   _otherMedical,
-                  (v) => setState(() => _otherMedical = v!),
+                  (v) {
+                    setState(() => _otherMedical = v!);
+                    _markDirty();
+                  },
                 ),
               ],
             ),
@@ -242,7 +335,10 @@ class _MemberFormState extends State<MemberForm> {
                 "Have you ever been suspended, expelled or refused admission to any Martial Arts Organisation?",
               ),
               value: _hasBeenSuspended,
-              onChanged: (val) => setState(() => _hasBeenSuspended = val),
+              onChanged: (val) {
+                setState(() => _hasBeenSuspended = val);
+                _markDirty();
+              },
             ),
             if (_hasBeenSuspended)
               _buildTextField(
@@ -322,6 +418,7 @@ class _MemberFormState extends State<MemberForm> {
         ),
       ),
       ),
+      ),
     );
   }
 
@@ -388,10 +485,11 @@ class _MemberFormState extends State<MemberForm> {
       firstDate: DateTime(1900),
       lastDate: DateTime.now(),
     );
-    if (picked != null) {
+    if (picked != null && picked != _selectedDob) {
       setState(() {
         _selectedDob = picked;
       });
+      _markDirty();
     }
   }
 
@@ -505,6 +603,7 @@ class _MemberFormState extends State<MemberForm> {
         _consentPhotoPath = result['photoPath'];
         _consentDate = result['date'];
       });
+      _markDirty();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(isUpdate ? "Signature updated successfully!" : "Consent signed successfully!")),
       );
