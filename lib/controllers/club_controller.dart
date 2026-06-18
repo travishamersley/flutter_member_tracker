@@ -286,6 +286,16 @@ class ClubController extends ChangeNotifier {
     }
   }
 
+  Future<void> reorderGradeLevels(int oldIndex, int newIndex) async {
+    if (oldIndex < newIndex) {
+      newIndex -= 1;
+    }
+    final GradeLevel item = gradeLevels.removeAt(oldIndex);
+    gradeLevels.insert(newIndex, item);
+    await _saveLocal();
+    notifyListeners();
+  }
+
   Future<void> recordGrading({
     required String memberId,
     required String gradeId,

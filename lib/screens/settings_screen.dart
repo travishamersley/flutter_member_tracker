@@ -341,16 +341,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
         if (widget.controller.gradeLevels.isEmpty)
           const Text("No Grade Levels configured.")
         else
-          ...widget.controller.gradeLevels.map((grade) {
-            return ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.star, color: Colors.amber),
-              title: Text(grade.name),
-              subtitle: Text("${grade.techniques.length} techniques"),
-              trailing: const Icon(Icons.edit),
-              onTap: () => _showEditGradeDialog(context, grade),
-            );
-          }),
+          ReorderableListView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: widget.controller.gradeLevels.length,
+            onReorder: (oldIndex, newIndex) async {
+              await widget.controller.reorderGradeLevels(oldIndex, newIndex);
+              setState(() {});
+            },
+            itemBuilder: (context, index) {
+              final grade = widget.controller.gradeLevels[index];
+              return ListTile(
+                key: ValueKey(grade.id),
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.drag_indicator, color: Colors.grey),
+                title: Text(grade.name),
+                subtitle: Text("${grade.techniques.length} techniques"),
+                trailing: IconButton(
+                  icon: const Icon(Icons.edit),
+                  onPressed: () => _showEditGradeDialog(context, grade),
+                ),
+                onTap: () => _showEditGradeDialog(context, grade),
+              );
+            },
+          ),
         const SizedBox(height: 8),
         ElevatedButton.icon(
           onPressed: () => _showAddGradeDialog(context),
