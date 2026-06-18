@@ -137,6 +137,28 @@ class ClubController extends ChangeNotifier {
     }
   }
 
+  Future<void> exportToZip() async {
+    if (isSyncing) return;
+    isSyncing = true;
+    notifyListeners();
+
+    try {
+      await _dataExchangeService.exportDatabaseToZip(
+        members: members,
+        transactions: transactions,
+        attendance: attendance,
+        classSessions: classSessions,
+        gradeLevels: gradeLevels,
+        studentGrades: studentGrades,
+      );
+    } catch (e) {
+      lastError = "Zip Export Failed: $e";
+    } finally {
+      isSyncing = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> importExcel() async {
     if (isSyncing) return;
     try {

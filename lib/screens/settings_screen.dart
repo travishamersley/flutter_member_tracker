@@ -173,6 +173,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         child: const Text("Clear Classes & Payments"),
                       ),
                     ),
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 50,
+                      child: widget.controller.isSyncing
+                          ? const Center(child: CircularProgressIndicator())
+                          : ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.purple.shade50,
+                                foregroundColor: Colors.purple.shade800,
+                              ),
+                              onPressed: () async {
+                                await widget.controller.exportToZip();
+                                if (context.mounted && widget.controller.lastError == null) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(content: Text("Backup created successfully.")),
+                                  );
+                                } else if (context.mounted && widget.controller.lastError != null) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(widget.controller.lastError!), backgroundColor: Colors.red),
+                                  );
+                                }
+                              },
+                              icon: const Icon(Icons.archive),
+                              label: const Text("Create Full Data Backup (Zip)"),
+                            ),
+                    ),
                   ],
                 ),
               ),

@@ -5,6 +5,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:membership_tracker/models.dart';
 import 'package:uuid/uuid.dart';
+import 'dart:convert';
+import 'package:archive/archive.dart';
 
 class DataExchangeService {
   List<CellValue> _convertToCells(List<dynamic> rowData) {
@@ -65,6 +67,71 @@ class DataExchangeService {
 
     } catch (e) {
       if (kDebugMode) print("Export Error: $e");
+      rethrow;
+    }
+  }
+
+  Future<void> exportDatabaseToZip({
+    required List<Member> members,
+    required List<Transaction> transactions,
+    required List<ClassAttendance> attendance,
+    required List<ClassSession> classSessions,
+    required List<GradeLevel> gradeLevels,
+    required List<StudentGrade> studentGrades,
+  }) async {
+    try {
+      final archive = Archive();
+      
+      // 1. Create JSON payload
+      final Map<String, dynamic> dataPayload = {
+        'members': members.map((m) => m.toRow()).toList(),
+        'transactions': transactions.map((t) => t.toRow()).toList(),
+        'attendance': attendance.map((a) => a.toRow()).toList(),
+        'classSessions': classSessions.map((c) => c.toRow()).toList(),
+        'gradeLevels': gradeLevels.map((g) => g.toRow()).toList(),
+        'studentGrades': studentGrades.map((s) => s.toRow()).toList(),
+      };
+      
+      final String jsonString = jsonEncode(dataPayload);
+      final List<int> jsonBytes = utf8.encode(jsonString);
+      
+      archive.addFile(ArchiveFile('data.json', jsonBytes.length, jsonBytes));
+
+      // 2. Add Images
+      for (var member in members) {
+        if (member.consentSignaturePath != null && member.consentSignaturePath!.isNotEmpty) {
+          final file = File(member.consentSignaturePath!);
+          if (await file.exists()) {
+            final bytes = await file.readAsBytes();
+            final fileName = member.consentSignaturePath!.split('/').last;
+            archive.addFile(ArchiveFile('images/$fileName', bytes.length, bytes));
+          }
+        }
+        if (member.consentPhotoPath != null && member.consentPhotoPath!.isNotEmpty) {
+          final file = File(member.consentPhotoPath!);
+          if (await file.exists()) {
+            final bytes = await file.readAsBytes();
+            final fileName = member.consentPhotoPath!.split('/').last;
+            archive.addFile(ArchiveFile('images/$fileName', bytes.length, bytes));
+          }
+        }
+      }
+
+      // 3. Encode zip and save
+      final zipEncoder = ZipEncoder();
+      final zipData = zipEncoder.encode(archive);
+      if (zipData == null) return;
+
+      final directory = await getTemporaryDirectory();
+      final String filePath = '${directory.path}/DojoManager_Backup_${DateTime.now().toIso8601String().substring(0, 10)}.zip';
+      
+      final File file = File(filePath);
+      await file.writeAsBytes(zipData);
+
+      await Share.shareXFiles([XFile(filePath)], text: 'Dojo Manager Database Full Backup (Zip)');
+
+    } catch (e) {
+      if (kDebugMode) print("Zip Export Error: $e");
       rethrow;
     }
   }
