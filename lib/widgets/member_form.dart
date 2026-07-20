@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:membership_tracker/models.dart';
 import 'package:membership_tracker/controllers/club_controller.dart';
 import 'package:membership_tracker/screens/consent_screen.dart';
@@ -209,7 +210,7 @@ class _MemberFormState extends State<MemberForm> {
                   ),
                   child: Text(
                     _selectedDob != null
-                        ? "${_selectedDob!.day}/${_selectedDob!.month}/${_selectedDob!.year}"
+                        ? DateFormat('dd/MM/yyyy').format(_selectedDob!)
                         : "Select Date",
                   ),
                 ),
@@ -360,7 +361,7 @@ class _MemberFormState extends State<MemberForm> {
                   ListTile(
                     leading: const Icon(Icons.verified, color: Colors.green),
                     title: const Text("Consent Document Signed"),
-                    subtitle: Text("Signed on: ${_consentDate != null ? _consentDate!.toIso8601String().split('T').first : 'Unknown Date'}"),
+                    subtitle: Text("Signed on: ${_consentDate != null ? DateFormat('dd/MM/yyyy').format(_consentDate!) : 'Unknown Date'}"),
                   ),
                   if (_consentSignaturePath != null && _consentSignaturePath!.isNotEmpty)
                     Container(
@@ -481,9 +482,11 @@ class _MemberFormState extends State<MemberForm> {
   Future<void> _pickDate() async {
     final picked = await showDatePicker(
       context: context,
-      initialDate: DateTime.now(),
+      initialDate: _selectedDob ?? DateTime.now(),
       firstDate: DateTime(1900),
       lastDate: DateTime.now(),
+      initialEntryMode: DatePickerEntryMode.input,
+      locale: const Locale('en', 'AU'),
     );
     if (picked != null && picked != _selectedDob) {
       setState(() {

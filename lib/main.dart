@@ -4,9 +4,13 @@ import 'package:membership_tracker/screens/lock_screen.dart';
 import 'package:membership_tracker/theme.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
+import 'package:intl/intl.dart';
+import 'package:intl/date_symbol_data_local.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await initializeDateFormatting('en_AU', null);
+  Intl.defaultLocale = 'en_AU';
 
   final clubController = ClubController();
   await clubController.init(); 
@@ -34,6 +38,30 @@ class MainApp extends StatelessWidget {
             GlobalCupertinoLocalizations.delegate,
             quill.FlutterQuillLocalizations.delegate,
           ],
+          supportedLocales: const [
+            Locale('en', 'AU'),
+            Locale('en', 'GB'),
+            Locale('en', 'NZ'),
+            Locale('en', 'US'),
+            Locale('en', 'CA'),
+            Locale('en'),
+          ],
+          localeResolutionCallback: (locale, supportedLocales) {
+            if (locale != null) {
+              for (var supportedLocale in supportedLocales) {
+                if (supportedLocale.languageCode == locale.languageCode &&
+                    supportedLocale.countryCode == locale.countryCode) {
+                  return supportedLocale;
+                }
+              }
+              for (var supportedLocale in supportedLocales) {
+                if (supportedLocale.languageCode == locale.languageCode) {
+                  return supportedLocale;
+                }
+              }
+            }
+            return const Locale('en', 'AU');
+          },
         );
       },
     );

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:membership_tracker/controllers/club_controller.dart';
 import 'package:membership_tracker/models.dart';
 import 'dart:convert';
@@ -226,7 +227,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           return ListTile(
             contentPadding: EdgeInsets.zero,
             title: Text("\$${rule.price.toStringAsFixed(2)}", style: const TextStyle(fontWeight: FontWeight.bold)),
-            subtitle: Text("Effective: ${rule.effectiveDate.toIso8601String().split('T').first}"),
+            subtitle: Text("Effective: ${DateFormat('dd/MM/yyyy').format(rule.effectiveDate)}"),
             trailing: IconButton(
               icon: const Icon(Icons.delete, color: Colors.red),
               onPressed: () {
@@ -271,7 +272,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               const SizedBox(height: 16),
               ListTile(
                 title: const Text("Effective Date"),
-                subtitle: Text(selectedDate.toIso8601String().split('T').first),
+                subtitle: Text(DateFormat('dd/MM/yyyy').format(selectedDate)),
                 trailing: const Icon(Icons.calendar_today),
                 onTap: () async {
                   final d = await showDatePicker(
@@ -279,6 +280,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     initialDate: selectedDate,
                     firstDate: DateTime(2000),
                     lastDate: DateTime(2100),
+                    initialEntryMode: DatePickerEntryMode.input,
+                    locale: const Locale('en', 'AU'),
                   );
                   if (d != null) {
                     setDialogState(() => selectedDate = d);

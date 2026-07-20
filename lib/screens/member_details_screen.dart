@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:membership_tracker/controllers/club_controller.dart';
 import 'package:membership_tracker/models.dart';
 import 'package:membership_tracker/widgets/member_form.dart';
@@ -148,7 +149,7 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
             leading: const Icon(Icons.attach_money, color: Colors.green),
             title: Text("Payment: \$${t.amount.toStringAsFixed(2)}"),
             subtitle: Text(t.description),
-            trailing: Text(t.date.toIso8601String().split('T').first),
+            trailing: Text(DateFormat('dd/MM/yyyy').format(t.date)),
           ),
         ),
 
@@ -157,7 +158,7 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
             leading: const Icon(Icons.sports_martial_arts, color: Colors.white),
             title: Text("Class: ${a.classType}"),
             subtitle: Text("Checked In"),
-            trailing: Text(a.date.toIso8601String().split('T').first),
+            trailing: Text(DateFormat('dd/MM/yyyy').format(a.date)),
           ),
         ),
       ],
@@ -200,7 +201,7 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
                         gradeName,
                         style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
                       ),
-                      Text(g.date.toIso8601String().split('T').first),
+                      Text(DateFormat('dd/MM/yyyy').format(g.date)),
                     ],
                   ),
                   const Divider(),
@@ -248,7 +249,7 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
             _infoRow("Current Grade", currentGradeName),
             _infoRow(
               "Date of Birth",
-              _member.dob.toIso8601String().split('T').first,
+              DateFormat('dd/MM/yyyy').format(_member.dob),
             ),
             _infoRow("Age", _member.age.toString()),
             if (_member.age < 18)

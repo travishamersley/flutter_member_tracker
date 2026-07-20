@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:membership_tracker/controllers/club_controller.dart';
 import 'package:membership_tracker/models.dart';
 
@@ -41,7 +42,7 @@ class FinancialsScreen extends StatelessWidget {
               "\$${t.amount.toStringAsFixed(2)} - ${member.firstName} ${member.lastName}",
             ),
             subtitle: Text(t.description),
-            trailing: Text(t.date.toIso8601String().split('T').first),
+            trailing: Text(DateFormat('dd/MM/yyyy').format(t.date)),
           );
         },
       ),
