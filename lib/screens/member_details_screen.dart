@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import 'package:membership_tracker/controllers/club_controller.dart';
 import 'package:membership_tracker/models.dart';
 import 'package:membership_tracker/widgets/member_form.dart';
+import 'package:membership_tracker/screens/consent_screen.dart';
 import 'dart:convert';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
 
@@ -293,22 +294,126 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
               ),
             ],
 
-            _sectionHeader("Consent"),
-            _infoRow(
-              "Signed Consent Form",
-              _member.consentSigned ? "Yes" : "No",
-            ),
-            if (_member.consentSigned)
-              Padding(
-                padding: const EdgeInsets.only(top: 8.0),
-                child: Center(
-                  child: ElevatedButton.icon(
-                    icon: const Icon(Icons.description),
-                    label: const Text("View Signed Agreement"),
-                    onPressed: () => _showSignedAgreementDialog(context),
-                  ),
+            _sectionHeader("Consent & Legal"),
+            Card(
+              elevation: 1,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(
+                  color: _member.consentSigned
+                      ? Colors.green.shade400
+                      : Colors.amber.shade700,
+                  width: 1.5,
                 ),
               ),
+              color: _member.consentSigned
+                  ? Colors.green.shade900.withOpacity(0.15)
+                  : Colors.amber.shade900.withOpacity(0.15),
+              child: Padding(
+                padding: const EdgeInsets.all(16.0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          _member.consentSigned
+                              ? Icons.verified
+                              : Icons.warning_amber_rounded,
+                          color: _member.consentSigned
+                              ? Colors.greenAccent
+                              : Colors.amberAccent,
+                          size: 24,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _member.consentSigned
+                                ? "Consent Document Signed"
+                                : "Consent Document Required",
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 16,
+                              color: _member.consentSigned
+                                  ? Colors.greenAccent
+                                  : Colors.amberAccent,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: _member.consentSigned
+                                ? Colors.green.withOpacity(0.2)
+                                : Colors.amber.withOpacity(0.2),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: _member.consentSigned
+                                  ? Colors.greenAccent
+                                  : Colors.amberAccent,
+                            ),
+                          ),
+                          child: Text(
+                            _member.consentSigned ? "SIGNED" : "REQUIRED",
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              color: _member.consentSigned
+                                  ? Colors.greenAccent
+                                  : Colors.amberAccent,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    if (_member.consentSigned) ...[
+                      Text(
+                        "Signed on: ${_member.consentDate != null ? DateFormat('dd/MM/yyyy').format(_member.consentDate!) : 'Unknown Date'}",
+                        style: const TextStyle(
+                            fontSize: 13, color: Colors.white70),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              icon: const Icon(Icons.description),
+                              label: const Text("View Signed Agreement"),
+                              onPressed: () =>
+                                  _showSignedAgreementDialog(context),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ] else ...[
+                      const Text(
+                        "This member has not yet signed the legal consent document.",
+                        style: TextStyle(fontSize: 13, color: Colors.white70),
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 48,
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.amber.shade700,
+                            foregroundColor: Colors.black,
+                          ),
+                          icon: const Icon(Icons.draw, color: Colors.black),
+                          label: const Text(
+                            "SIGN CONSENT DOCUMENT NOW",
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          onPressed: _handleSignConsentFromProfile,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
 
             const Divider(height: 32),
             _buildFamilySection(),
@@ -750,6 +855,41 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
         );
       },
     );
+  }
+
+  void _handleSignConsentFromProfile() async {
+    final guardian = _member.legalGuardian?.trim() ?? "";
+    String signeeName = guardian.isNotEmpty
+        ? guardian
+        : "${_member.firstName} ${_member.lastName}".trim();
+
+    final result = await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ConsentScreen(
+          documentText: widget.controller.consentDocumentText,
+          signeeName: signeeName,
+        ),
+      ),
+    );
+
+    if (!mounted) return;
+
+    if (result != null && result is Map) {
+      _member.consentSigned = true;
+      _member.consentSignaturePath = result['signaturePath'];
+      _member.consentPhotoPath = result['photoPath'];
+      _member.consentDate = result['date'];
+      _member.consentDocText = widget.controller.consentDocumentText;
+
+      await widget.controller.updateMember(_member);
+      setState(() {});
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text("Consent document signed successfully!")),
+        );
+      }
+    }
   }
 
   void _showDeleteConfirmationDialog(BuildContext context) {

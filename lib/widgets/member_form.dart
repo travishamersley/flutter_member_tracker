@@ -355,56 +355,129 @@ class _MemberFormState extends State<MemberForm> {
             ), // "where did you hear..."
 
             const SizedBox(height: 16),
-            if (_consentSigned || _consentSignaturePath != null)
-              Column(
-                children: [
-                  ListTile(
-                    leading: const Icon(Icons.verified, color: Colors.green),
-                    title: const Text("Consent Document Signed"),
-                    subtitle: Text("Signed on: ${_consentDate != null ? DateFormat('dd/MM/yyyy').format(_consentDate!) : 'Unknown Date'}"),
-                  ),
-                  if (_consentSignaturePath != null && _consentSignaturePath!.isNotEmpty)
-                    Container(
-                      margin: const EdgeInsets.symmetric(vertical: 8),
-                      decoration: BoxDecoration(
-                        border: Border.all(color: Colors.grey.shade300),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: Image.file(
-                          File(_consentSignaturePath!),
-                          height: 100,
-                          width: double.infinity,
-                          fit: BoxFit.contain,
-                          errorBuilder: (context, error, stackTrace) => const Padding(
-                            padding: EdgeInsets.all(16.0),
-                            child: Text("Signature file unavailable", style: TextStyle(color: Colors.grey)),
+            _sectionHeader("Legal & Consent"),
+            Card(
+              elevation: 2,
+              margin: const EdgeInsets.symmetric(vertical: 8.0),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(
+                  color: _consentSigned ? Colors.green.shade400 : Colors.amber.shade700,
+                  width: 1.5,
+                ),
+              ),
+              color: _consentSigned
+                  ? Colors.green.shade900.withOpacity(0.15)
+                  : Colors.amber.shade900.withOpacity(0.15),
+              child: Padding(
+                padding: const EdgeInsets.all(16.0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          _consentSigned ? Icons.verified : Icons.warning_amber_rounded,
+                          color: _consentSigned ? Colors.greenAccent : Colors.amberAccent,
+                          size: 24,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _consentSigned ? "Consent Document Signed" : "Consent Document Required",
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 16,
+                              color: _consentSigned ? Colors.greenAccent : Colors.amberAccent,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: _consentSigned ? Colors.green.withOpacity(0.2) : Colors.amber.withOpacity(0.2),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: _consentSigned ? Colors.greenAccent : Colors.amberAccent,
+                            ),
+                          ),
+                          child: Text(
+                            _consentSigned ? "SIGNED" : "REQUIRED",
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              color: _consentSigned ? Colors.greenAccent : Colors.amberAccent,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _consentSigned
+                          ? "Signed on: ${_consentDate != null ? DateFormat('dd/MM/yyyy').format(_consentDate!) : 'Unknown Date'}"
+                          : "A signed legal consent document is required for all members. You can sign now or save and complete it later.",
+                      style: const TextStyle(fontSize: 13, color: Colors.white70),
+                    ),
+                    if (_consentSigned && _consentSignaturePath != null && _consentSignaturePath!.isNotEmpty) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        margin: const EdgeInsets.symmetric(vertical: 4),
+                        decoration: BoxDecoration(
+                          border: Border.all(color: Colors.grey.shade700),
+                          borderRadius: BorderRadius.circular(8),
+                          color: Colors.white10,
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.file(
+                            File(_consentSignaturePath!),
+                            height: 90,
+                            width: double.infinity,
+                            fit: BoxFit.contain,
+                            errorBuilder: (context, error, stackTrace) => const Padding(
+                              padding: EdgeInsets.all(12.0),
+                              child: Text("Signature file available", style: TextStyle(color: Colors.grey)),
+                            ),
                           ),
                         ),
                       ),
+                    ],
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 48,
+                      child: _consentSigned
+                          ? OutlinedButton.icon(
+                              icon: const Icon(Icons.draw),
+                              label: const Text("Update / Resign Consent"),
+                              onPressed: () => _handleSignConsent(isUpdate: true),
+                            )
+                          : ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.amber.shade700,
+                                foregroundColor: Colors.black,
+                              ),
+                              icon: const Icon(Icons.draw, color: Colors.black),
+                              label: const Text(
+                                "SIGN CONSENT DOCUMENT NOW",
+                                style: TextStyle(fontWeight: FontWeight.bold),
+                              ),
+                              onPressed: () => _handleSignConsent(),
+                            ),
                     ),
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.draw),
-                    label: const Text("Update Signature"),
-                    onPressed: () => _handleSignConsent(isUpdate: true),
-                  ),
-                ],
-              )
-            else
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  icon: const Icon(Icons.draw),
-                  label: const Text("Sign Consent Document"),
-                  onPressed: () => _handleSignConsent(),
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    foregroundColor: Colors.blueAccent,
-                  ),
+                    if (!_consentSigned)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 8.0),
+                        child: Text(
+                          "Note: Unsigned profiles can still be saved and signed at a later time.",
+                          style: TextStyle(fontSize: 11, fontStyle: FontStyle.italic, color: Colors.grey),
+                        ),
+                      ),
+                  ],
                 ),
               ),
+            ),
 
             const SizedBox(height: 24),
             SizedBox(
