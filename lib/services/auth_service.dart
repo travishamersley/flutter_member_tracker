@@ -1,0 +1,402 @@
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:local_auth/local_auth.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+typedef BiometricAuthenticator = Future<bool> Function();
+
+class Role {
+  static const Role admin = Role('Admin');
+  static const Role member = Role('Member');
+
+  final String name;
+
+  const Role(this.name);
+
+  factory Role.fromJson(dynamic json) {
+    if (json is Role) return json;
+    if (json is String) return Role(json);
+    if (json is Map) return Role(json['name']?.toString() ?? '');
+    return Role(json?.toString() ?? '');
+  }
+
+  String toJson() => name;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || (other is Role && other.name == name);
+
+  @override
+  int get hashCode => name.hashCode;
+
+  @override
+  String toString() => name;
+}
+
+class UserAccount {
+  final String id;
+  final String username;
+  final String? email;
+  final String displayName;
+  final List<Role> roles;
+  final List<String> linkedMemberIds;
+
+  const UserAccount({
+    required this.id,
+    required this.username,
+    this.email,
+    required this.displayName,
+    required this.roles,
+    this.linkedMemberIds = const [],
+  });
+
+  factory UserAccount.standaloneAdmin() => const UserAccount(
+    id: 'local_standalone_admin',
+    username: 'local_admin',
+    displayName: 'Local Admin',
+    roles: [Role.admin],
+  );
+
+  bool hasRole(Object role) {
+    final targetName = role is Role ? role.name : role.toString();
+    return roles.any((r) => r.name == targetName);
+  }
+
+  bool get isAdmin => hasRole(Role.admin);
+  bool get isMember => hasRole(Role.member);
+
+  factory UserAccount.fromJson(Map<String, dynamic> json) {
+    final rawRoles = json['roles'];
+    final parsedRoles = <Role>[];
+    if (rawRoles is List) {
+      for (final item in rawRoles) {
+        final role = Role.fromJson(item);
+        if (role.name.isNotEmpty) {
+          parsedRoles.add(role);
+        }
+      }
+    }
+
+    final rawLinked = json['linkedMemberIds'];
+    final parsedLinked = <String>[];
+    if (rawLinked is List) {
+      for (final item in rawLinked) {
+        if (item != null) {
+          parsedLinked.add(item.toString());
+        }
+      }
+    }
+
+    return UserAccount(
+      id: (json['id'] ?? '').toString(),
+      username: (json['username'] ?? '').toString(),
+      email: json['email']?.toString(),
+      displayName:
+          (json['displayName'] ??
+                  json['display_name'] ??
+                  json['username'] ??
+                  '')
+              .toString(),
+      roles: parsedRoles,
+      linkedMemberIds: parsedLinked,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'username': username,
+    'email': email,
+    'displayName': displayName,
+    'roles': roles.map((r) => r.toJson()).toList(),
+    'linkedMemberIds': linkedMemberIds,
+  };
+}
+
+class AuthException implements Exception {
+  final String message;
+  final int? statusCode;
+
+  const AuthException(this.message, {this.statusCode});
+
+  @override
+  String toString() => message;
+}
+
+class AuthService extends ChangeNotifier {
+  static const String serverUrlPrefsKey = 'auth_server_url';
+  static const String bearerTokenPrefsKey = 'auth_bearer_token';
+  static const String cachedUserPrefsKey = 'auth_cached_user';
+
+  final bool _isWeb;
+  final http.Client _httpClient;
+  final BiometricAuthenticator _biometricAuthenticator;
+
+  String _serverUrl = '';
+  String? _bearerToken;
+  UserAccount? _currentUser;
+  bool _isUnlocked = false;
+  bool _isStandaloneMode = false;
+  String? lastError;
+
+  AuthService({
+    bool? isWeb,
+    http.Client? httpClient,
+    BiometricAuthenticator? biometricAuthenticator,
+    LocalAuthentication? localAuth,
+  }) : _isWeb = isWeb ?? kIsWeb,
+       _httpClient = httpClient ?? http.Client(),
+       _biometricAuthenticator =
+           biometricAuthenticator ??
+           (() => _defaultBiometricAuthenticate(
+                 localAuth ?? LocalAuthentication(),
+               ));
+
+  static Future<bool> _defaultBiometricAuthenticate(
+    LocalAuthentication auth,
+  ) async {
+    try {
+      final canCheckBiometrics = await auth.canCheckBiometrics;
+      final canAuthenticate =
+          canCheckBiometrics || await auth.isDeviceSupported();
+      if (!canAuthenticate) {
+        return true;
+      }
+      return await auth.authenticate(
+        localizedReason: 'Please unlock Dojo Manager to access student data',
+        options: const AuthenticationOptions(
+          biometricOnly: false,
+          useErrorDialogs: true,
+          stickyAuth: true,
+        ),
+      );
+    } catch (e) {
+      debugPrint('Auth Error: $e');
+      return true;
+    }
+  }
+
+  bool get isWeb => _isWeb;
+  String get serverUrl => _serverUrl;
+  bool get hasServerUrl => _serverUrl.trim().isNotEmpty;
+  String? get bearerToken => _bearerToken;
+  UserAccount? get currentUser => _currentUser;
+  bool get isUnlocked => _isUnlocked;
+  bool get isStandaloneMode => _isStandaloneMode;
+
+  static String _normalizeServerUrl(String raw) {
+    var trimmed = raw.trim();
+    while (trimmed.endsWith('/') && trimmed.length > 1) {
+      trimmed = trimmed.substring(0, trimmed.length - 1);
+    }
+    return trimmed;
+  }
+
+  Future<void> init() async {
+    String? storedUrl;
+    String? storedToken;
+    String? storedUserRaw;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      storedUrl = prefs.getString(serverUrlPrefsKey);
+      storedToken = prefs.getString(bearerTokenPrefsKey);
+      storedUserRaw = prefs.getString(cachedUserPrefsKey);
+    } catch (_) {
+      // SharedPreferences may not be initialized in pure unit tests without a mock; safe to ignore
+    }
+
+    if (storedUrl != null) {
+      _serverUrl = _normalizeServerUrl(storedUrl);
+    } else {
+      _serverUrl = _isWeb ? '/api' : '';
+    }
+
+    if (storedToken != null &&
+        storedToken.isNotEmpty &&
+        storedUserRaw != null &&
+        storedUserRaw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(storedUserRaw);
+        if (decoded is Map) {
+          _bearerToken = storedToken;
+          _currentUser = UserAccount.fromJson(
+            Map<String, dynamic>.from(decoded),
+          );
+          _isStandaloneMode = false;
+          // On Flutter Web, a valid cached session is immediately active;
+          // on native devices, access is gated behind device biometrics / OS PIN.
+          _isUnlocked = _isWeb;
+        }
+      } catch (_) {}
+    }
+
+    notifyListeners();
+  }
+
+  Future<bool> unlockWithBiometrics() async {
+    if (_currentUser == null && (!_isWeb && !hasServerUrl)) {
+      final authenticated = await _biometricAuthenticator();
+      if (authenticated) {
+        _currentUser = UserAccount.standaloneAdmin();
+        _isStandaloneMode = true;
+        _isUnlocked = true;
+        notifyListeners();
+      }
+      return authenticated;
+    }
+
+    if (_currentUser == null) {
+      return false;
+    }
+
+    final authenticated = await _biometricAuthenticator();
+    if (authenticated) {
+      _isUnlocked = true;
+      notifyListeners();
+    }
+    return authenticated;
+  }
+
+  Future<void> enterStandaloneAdminMode() async {
+    _currentUser = UserAccount.standaloneAdmin();
+    _bearerToken = null;
+    _isStandaloneMode = true;
+    _isUnlocked = true;
+    notifyListeners();
+  }
+
+  void lock() {
+    _isUnlocked = false;
+    if (_isStandaloneMode) {
+      _currentUser = null;
+      _isStandaloneMode = false;
+    }
+    notifyListeners();
+  }
+
+  Future<void> logout() async {
+    final tokenToRevoke = _bearerToken;
+    if (tokenToRevoke != null && tokenToRevoke.isNotEmpty && hasServerUrl) {
+      try {
+        final uri = _buildEndpointUri('auth.php');
+        await _httpClient.post(
+          uri,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $tokenToRevoke',
+          },
+          body: jsonEncode({'action': 'logout'}),
+        );
+      } catch (_) {}
+    }
+
+    _bearerToken = null;
+    _currentUser = null;
+    _isUnlocked = false;
+    _isStandaloneMode = false;
+    lastError = null;
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(bearerTokenPrefsKey);
+      await prefs.remove(cachedUserPrefsKey);
+    } catch (_) {}
+
+    notifyListeners();
+  }
+
+  Future<void> setServerUrl(String url) async {
+    _serverUrl = _normalizeServerUrl(url);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(serverUrlPrefsKey, _serverUrl);
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  Uri _buildEndpointUri(String endpoint) {
+    final base = _serverUrl.isNotEmpty ? _serverUrl : (_isWeb ? '/api' : '');
+    if (base.isEmpty) {
+      throw const AuthException('Server URL is not configured.');
+    }
+    final cleanEndpoint =
+        endpoint.startsWith('/') ? endpoint.substring(1) : endpoint;
+    return Uri.parse('$base/$cleanEndpoint');
+  }
+
+  Future<UserAccount> login({
+    required String username,
+    required String password,
+    String? serverUrl,
+  }) async {
+    lastError = null;
+    if (serverUrl != null) {
+      await setServerUrl(serverUrl);
+    }
+    if (!hasServerUrl) {
+      lastError = 'Server URL is required to sign in.';
+      notifyListeners();
+      throw const AuthException('Server URL is required to sign in.');
+    }
+
+    final uri = _buildEndpointUri('auth.php');
+    http.Response response;
+    try {
+      response = await _httpClient.post(
+        uri,
+        headers: const {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'username': username.trim(),
+          'password': password,
+        }),
+      );
+    } catch (e) {
+      lastError = 'Unable to reach server: $e';
+      notifyListeners();
+      throw AuthException('Unable to reach server: $e');
+    }
+
+    Map<String, dynamic> decoded = {};
+    try {
+      final raw = jsonDecode(response.body);
+      if (raw is Map<String, dynamic>) {
+        decoded = raw;
+      } else if (raw is Map) {
+        decoded = Map<String, dynamic>.from(raw);
+      }
+    } catch (_) {}
+
+    if (response.statusCode != 200) {
+      final errorMsg =
+          decoded['error']?.toString() ??
+          'Authentication failed (HTTP ${response.statusCode}).';
+      lastError = errorMsg;
+      notifyListeners();
+      throw AuthException(errorMsg, statusCode: response.statusCode);
+    }
+
+    final token = decoded['token']?.toString() ?? '';
+    final userMap = decoded['user'];
+    if (token.isEmpty || userMap is! Map) {
+      const msg = 'Invalid authentication response from server.';
+      lastError = msg;
+      notifyListeners();
+      throw const AuthException(msg);
+    }
+
+    final account = UserAccount.fromJson(Map<String, dynamic>.from(userMap));
+    _bearerToken = token;
+    _currentUser = account;
+    _isUnlocked = true;
+    _isStandaloneMode = false;
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(bearerTokenPrefsKey, token);
+      await prefs.setString(cachedUserPrefsKey, jsonEncode(account.toJson()));
+    } catch (_) {}
+
+    notifyListeners();
+    return account;
+  }
+}

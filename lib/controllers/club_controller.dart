@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:membership_tracker/models.dart';
+import 'package:membership_tracker/services/auth_service.dart';
 import 'package:membership_tracker/services/club_archive_codec.dart';
 import 'package:membership_tracker/services/club_repository.dart';
 import 'package:path_provider/path_provider.dart';
@@ -19,6 +20,7 @@ typedef SaveLocationHandler = Future<FileSaveLocation?> Function({
 class ClubController extends ChangeNotifier {
   final ClubRepository _repository;
   final ClubArchiveCodec _archiveCodec;
+  final AuthService authService;
   final Future<Directory> Function() _mediaDirectoryProvider;
   final OpenFileHandler _openFileHandler;
   final SaveLocationHandler _saveLocationHandler;
@@ -26,11 +28,13 @@ class ClubController extends ChangeNotifier {
   ClubController({
     ClubRepository? repository,
     ClubArchiveCodec? archiveCodec,
+    AuthService? authService,
     Future<Directory> Function()? mediaDirectoryProvider,
     OpenFileHandler? openFileHandler,
     SaveLocationHandler? saveLocationHandler,
   }) : _repository = repository ?? LocalClubRepository(),
        _archiveCodec = archiveCodec ?? ClubArchiveCodec(),
+       authService = authService ?? AuthService(),
        _mediaDirectoryProvider =
            mediaDirectoryProvider ?? getApplicationDocumentsDirectory,
        _openFileHandler =
@@ -117,6 +121,7 @@ class ClubController extends ChangeNotifier {
     isLoading = true;
     notifyListeners();
     try {
+      await authService.init();
       final snapshot = await _repository.loadSnapshot();
       _applySnapshot(snapshot);
     } catch (e) {

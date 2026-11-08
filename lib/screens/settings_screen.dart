@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:membership_tracker/controllers/club_controller.dart';
 import 'package:membership_tracker/models.dart';
+import 'package:membership_tracker/screens/login_screen.dart';
 import 'dart:convert';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
 
@@ -60,6 +61,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  _buildServerAndAccountSection(context),
+                  const SizedBox(height: 24),
                   _buildPriceRules(context),
                   const SizedBox(height: 24),
                   const Text(
@@ -230,6 +233,76 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildServerAndAccountSection(BuildContext context) {
+    final authService = widget.controller.authService;
+    final user = authService.currentUser;
+    final serverUrl = authService.hasServerUrl
+        ? authService.serverUrl
+        : 'Not configured (Standalone Local Mode)';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Server & Account',
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            fontSize: 18,
+            color: Colors.blueAccent,
+          ),
+        ),
+        const SizedBox(height: 8),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.account_circle_outlined),
+          title: Text(
+            user != null
+                ? '${user.displayName.isNotEmpty ? user.displayName : user.username} (${user.roles.map((r) => r.name).join(', ')})'
+                : 'Not signed in',
+          ),
+          subtitle: Text('Server: $serverUrl'),
+        ),
+        Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          children: [
+            ElevatedButton.icon(
+              key: const Key('settings_open_login_button'),
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (ctx) => LoginScreen(
+                      authService: authService,
+                      onSignedIn: () => Navigator.pop(ctx),
+                    ),
+                  ),
+                );
+                if (mounted) {
+                  setState(() {});
+                }
+              },
+              icon: const Icon(Icons.cloud_outlined),
+              label: const Text('Configure Server / Sign In'),
+            ),
+            if (user != null)
+              OutlinedButton.icon(
+                key: const Key('settings_logout_button'),
+                onPressed: () async {
+                  await authService.logout();
+                  if (context.mounted) {
+                    Navigator.popUntil(context, (route) => route.isFirst);
+                  }
+                },
+                icon: const Icon(Icons.logout),
+                label: const Text('Sign Out'),
+              ),
+          ],
+        ),
+      ],
     );
   }
 

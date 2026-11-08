@@ -1,95 +1,160 @@
 import 'package:flutter/material.dart';
-import 'package:local_auth/local_auth.dart';
 import 'package:membership_tracker/controllers/club_controller.dart';
 import 'package:membership_tracker/screens/dashboard_screen.dart';
+import 'package:membership_tracker/screens/login_screen.dart';
+import 'package:membership_tracker/services/auth_service.dart';
 
 class LockScreen extends StatefulWidget {
   final ClubController controller;
+  final AuthService? authService;
 
-  const LockScreen({super.key, required this.controller});
+  const LockScreen({
+    super.key,
+    required this.controller,
+    this.authService,
+  });
 
   @override
   State<LockScreen> createState() => _LockScreenState();
 }
 
 class _LockScreenState extends State<LockScreen> {
-  final LocalAuthentication auth = LocalAuthentication();
-  bool _isAuthenticated = false;
+  bool _showLoginScreen = false;
+
+  AuthService get _authService =>
+      widget.authService ?? widget.controller.authService;
 
   @override
   void initState() {
     super.initState();
     _checkStatusAndAuthenticate();
   }
-  
+
   Future<void> _checkStatusAndAuthenticate() async {
-    // Controller is initialized implicitly in main before passing.
-    // Ensure it's not strictly 'loading' forever if something changes.
-    _authenticate();
+    if (_authService.isUnlocked) return;
+
+    // On native devices, automatically prompt biometrics when:
+    // 1. A cached UserAccount exists (offline biometric unlock), or
+    // 2. No server URL is configured (standalone local Admin mode).
+    if (!_authService.isWeb &&
+        (_authService.currentUser != null || !_authService.hasServerUrl)) {
+      await _authenticate();
+    }
   }
 
   Future<void> _authenticate() async {
-    try {
-      final bool canAuthenticateWithBiometrics = await auth.canCheckBiometrics;
-      final bool canAuthenticate = canAuthenticateWithBiometrics || await auth.isDeviceSupported();
-
-      if (!canAuthenticate) {
-        setState(() => _isAuthenticated = true);
-        return;
-      }
-
-      final bool didAuthenticate = await auth.authenticate(
-        localizedReason: 'Please unlock Dojo Manager to access student data',
-        options: const AuthenticationOptions(
-          biometricOnly: false,
-          useErrorDialogs: true,
-          stickyAuth: true,
-        ),
-      );
-
-      setState(() {
-        _isAuthenticated = didAuthenticate;
-      });
-      
-    } catch (e) {
-      debugPrint("Auth Error: $e");
-      // Fallback
-      setState(() => _isAuthenticated = true);
+    await _authService.unlockWithBiometrics();
+    if (mounted) {
+      setState(() {});
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_isAuthenticated) {
-      return DashboardScreen(controller: widget.controller);
-    }
+    return ListenableBuilder(
+      listenable: _authService,
+      builder: (context, _) {
+        if (_showLoginScreen) {
+          return LoginScreen(
+            authService: _authService,
+            onSignedIn: () {
+              if (mounted) {
+                setState(() => _showLoginScreen = false);
+              }
+            },
+            onUseStandaloneMode: !_authService.isWeb
+                ? () async {
+                    await _authService.setServerUrl('');
+                    await _authService.unlockWithBiometrics();
+                    if (mounted) {
+                      setState(() => _showLoginScreen = false);
+                    }
+                  }
+                : null,
+          );
+        }
 
-    return Scaffold(
-      body: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.lock_outline, size: 80, color: Colors.blueGrey),
-            const SizedBox(height: 16),
-            const Text(
-              'Dojo Manager Locked',
-              style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            const Text('Unlock to access member records'),
-            const SizedBox(height: 32),
-            ElevatedButton.icon(
-              onPressed: _authenticate,
-              icon: const Icon(Icons.fingerprint),
-              label: const Text('Unlock'),
-              style: ElevatedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                textStyle: const TextStyle(fontSize: 18),
+        if (_authService.isUnlocked && _authService.currentUser != null) {
+          return DashboardScreen(controller: widget.controller);
+        }
+
+        if (_authService.currentUser == null && _authService.hasServerUrl) {
+          return LoginScreen(
+            authService: _authService,
+            onSignedIn: () {
+              if (mounted) {
+                setState(() {});
+              }
+            },
+            onUseStandaloneMode: !_authService.isWeb
+                ? () async {
+                    await _authService.setServerUrl('');
+                    await _authService.unlockWithBiometrics();
+                  }
+                : null,
+          );
+        }
+
+        final cachedUser = _authService.currentUser;
+
+        return Scaffold(
+          body: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24.0),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const Icon(
+                    Icons.lock_outline,
+                    size: 80,
+                    color: Colors.blueGrey,
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Dojo Manager Locked',
+                    style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 8),
+                  if (cachedUser != null)
+                    Text(
+                      'Signed in as ${cachedUser.displayName.isNotEmpty ? cachedUser.displayName : cachedUser.username} (${cachedUser.roles.map((r) => r.name).join(', ')})',
+                      textAlign: TextAlign.center,
+                    )
+                  else
+                    const Text('Unlock to access member records'),
+                  const SizedBox(height: 32),
+                  ElevatedButton.icon(
+                    key: const Key('lock_screen_unlock_button'),
+                    onPressed: _authenticate,
+                    icon: const Icon(Icons.fingerprint),
+                    label: const Text('Unlock'),
+                    style: ElevatedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 24,
+                        vertical: 12,
+                      ),
+                      textStyle: const TextStyle(fontSize: 18),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  TextButton.icon(
+                    key: const Key('lock_screen_configure_server_button'),
+                    onPressed: () {
+                      setState(() => _showLoginScreen = true);
+                    },
+                    icon: const Icon(Icons.cloud_outlined),
+                    label: Text(
+                      cachedUser != null
+                          ? 'Switch User Account / Server Settings'
+                          : 'Configure Server & Sign In',
+                    ),
+                  ),
+                ],
               ),
-            )
-          ],
-        ),
-      ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
