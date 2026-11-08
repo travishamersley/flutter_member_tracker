@@ -186,8 +186,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 foregroundColor: Colors.purple.shade800,
                               ),
                               onPressed: () async {
-                                await widget.controller.exportToZip();
-                                if (context.mounted && widget.controller.lastError == null) {
+                                final exported = await widget.controller.exportToZip();
+                                if (context.mounted && exported) {
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     const SnackBar(content: Text("Backup created successfully.")),
                                   );
@@ -199,6 +199,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               },
                               icon: const Icon(Icons.archive),
                               label: const Text("Create Full Data Backup (Zip)"),
+                            ),
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 50,
+                      child: widget.controller.isSyncing
+                          ? const SizedBox.shrink()
+                          : OutlinedButton.icon(
+                              onPressed: () async {
+                                final imported = await widget.controller.importExcel();
+                                if (context.mounted && imported) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(content: Text("Backup imported successfully.")),
+                                  );
+                                } else if (context.mounted && widget.controller.lastError != null) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(widget.controller.lastError!), backgroundColor: Colors.red),
+                                  );
+                                }
+                              },
+                              icon: const Icon(Icons.restore),
+                              label: const Text("Restore Data Backup (.zip / .xlsx)"),
                             ),
                     ),
                   ],

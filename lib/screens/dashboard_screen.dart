@@ -137,8 +137,15 @@ class DashboardScreen extends StatelessWidget {
                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
                          textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)
                        ),
-                       onPressed: () {
-                         controller.exportToExcel();
+                       onPressed: () async {
+                         final exported = await controller.exportToExcel();
+                         if (context.mounted && exported) {
+                           ScaffoldMessenger.of(context).showSnackBar(
+                             const SnackBar(
+                               content: Text("Excel workbook exported successfully."),
+                             ),
+                           );
+                         }
                        },
                      ),
                    ),
@@ -146,13 +153,20 @@ class DashboardScreen extends StatelessWidget {
                    Center(
                      child: OutlinedButton.icon(
                        icon: const Icon(Icons.file_upload),
-                       label: const Text("Import from Excel"),
+                       label: const Text("Import from Excel / Zip Backup"),
                        style: OutlinedButton.styleFrom(
                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
                          textStyle: const TextStyle(fontSize: 16)
                        ),
-                       onPressed: () {
-                         controller.importExcel();
+                       onPressed: () async {
+                         final imported = await controller.importExcel();
+                         if (context.mounted && imported) {
+                           ScaffoldMessenger.of(context).showSnackBar(
+                             const SnackBar(
+                               content: Text("Backup imported successfully."),
+                             ),
+                           );
+                         }
                        },
                      ),
                    )

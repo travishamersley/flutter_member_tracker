@@ -1,22 +1,61 @@
+import 'dart:io';
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:membership_tracker/models.dart';
-import 'package:membership_tracker/services/local_storage_service.dart';
-import 'package:membership_tracker/services/data_exchange_service.dart';
-import 'dart:convert';
-import 'package:file_picker/file_picker.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'dart:io';
+import 'package:membership_tracker/services/club_archive_codec.dart';
+import 'package:membership_tracker/services/club_repository.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+
+typedef OpenFileHandler = Future<XFile?> Function({
+  List<XTypeGroup>? acceptedTypeGroups,
+});
+
+typedef SaveLocationHandler = Future<FileSaveLocation?> Function({
+  String? suggestedName,
+  List<XTypeGroup>? acceptedTypeGroups,
+});
 
 class ClubController extends ChangeNotifier {
-  final LocalStorageService _localStorage = LocalStorageService();
-  final DataExchangeService _dataExchangeService = DataExchangeService();
+  final ClubRepository _repository;
+  final ClubArchiveCodec _archiveCodec;
+  final Future<Directory> Function() _mediaDirectoryProvider;
+  final OpenFileHandler _openFileHandler;
+  final SaveLocationHandler _saveLocationHandler;
+
+  ClubController({
+    ClubRepository? repository,
+    ClubArchiveCodec? archiveCodec,
+    Future<Directory> Function()? mediaDirectoryProvider,
+    OpenFileHandler? openFileHandler,
+    SaveLocationHandler? saveLocationHandler,
+  }) : _repository = repository ?? LocalClubRepository(),
+       _archiveCodec = archiveCodec ?? ClubArchiveCodec(),
+       _mediaDirectoryProvider =
+           mediaDirectoryProvider ?? getApplicationDocumentsDirectory,
+       _openFileHandler =
+           openFileHandler ??
+           (({acceptedTypeGroups}) =>
+               openFile(acceptedTypeGroups: acceptedTypeGroups ?? const [])),
+       _saveLocationHandler =
+           saveLocationHandler ??
+           (({suggestedName, acceptedTypeGroups}) => getSaveLocation(
+                 suggestedName: suggestedName,
+                 acceptedTypeGroups: acceptedTypeGroups ?? const [],
+               ));
 
   List<PriceRule> priceRules = [];
-  String consentDocumentText = "I agree to participate and understand the risks involved.";
+  String consentDocumentText = ClubSnapshot.defaultConsentDocumentText;
 
   double getCurrentClassPrice(DateTime date) {
     if (priceRules.isEmpty) return 6.0;
-    final pastRules = priceRules.where((r) => r.effectiveDate.isBefore(date) || r.effectiveDate.isAtSameMomentAs(date)).toList();
+    final pastRules = priceRules
+        .where(
+          (r) =>
+              r.effectiveDate.isBefore(date) ||
+              r.effectiveDate.isAtSameMomentAs(date),
+        )
+        .toList();
     if (pastRules.isEmpty) return priceRules.first.price;
     pastRules.sort((a, b) => b.effectiveDate.compareTo(a.effectiveDate));
     return pastRules.first.price;
@@ -47,31 +86,39 @@ class ClubController extends ChangeNotifier {
   List<ClassSession> get pastSessions =>
       sessions.where((s) => s.isCompleted).toList();
 
+  ClubSnapshot _buildSnapshot() {
+    return ClubSnapshot(
+      members: members,
+      transactions: transactions,
+      attendance: attendance,
+      classSessions: classSessions,
+      gradeLevels: gradeLevels,
+      studentGrades: studentGrades,
+      priceRules: priceRules.isNotEmpty
+          ? priceRules
+          : ClubSnapshot.defaultPriceRules(),
+      consentDocumentText: consentDocumentText,
+    );
+  }
+
+  void _applySnapshot(ClubSnapshot snapshot) {
+    members = snapshot.members;
+    transactions = snapshot.transactions;
+    attendance = snapshot.attendance;
+    classSessions = snapshot.classSessions;
+    gradeLevels = snapshot.gradeLevels;
+    studentGrades = snapshot.studentGrades;
+    priceRules = snapshot.priceRules;
+    consentDocumentText = snapshot.consentDocumentText;
+    _recalculateBalances();
+  }
+
   Future<void> init() async {
     isLoading = true;
     notifyListeners();
     try {
-      final prefs = await SharedPreferences.getInstance();
-
-      final rulesJson = prefs.getStringList('priceRules');
-      if (rulesJson != null) {
-        priceRules = rulesJson.map((r) => PriceRule.fromJson(jsonDecode(r))).toList();
-      } else {
-        priceRules = [PriceRule.create(price: 6.0, effectiveDate: DateTime(2000, 1, 1))];
-      }
-
-      consentDocumentText = prefs.getString('consentDocumentText') ??
-          "I agree to participate and understand the risks involved. I release the club from any liability regarding injuries sustained during training.";
-
-      final data = await _localStorage.loadAllData();
-      members = data['members'] as List<Member>? ?? [];
-      transactions = data['transactions'] as List<Transaction>? ?? [];
-      attendance = data['attendance'] as List<ClassAttendance>? ?? [];
-      classSessions = data['classSessions'] as List<ClassSession>? ?? [];
-      gradeLevels = data['gradeLevels'] as List<GradeLevel>? ?? [];
-      studentGrades = data['studentGrades'] as List<StudentGrade>? ?? [];
-      
-      _recalculateBalances();
+      final snapshot = await _repository.loadSnapshot();
+      _applySnapshot(snapshot);
     } catch (e) {
       lastError = e.toString();
     } finally {
@@ -81,31 +128,19 @@ class ClubController extends ChangeNotifier {
   }
 
   Future<void> _saveLocal() async {
-    await _localStorage.saveData(
-      members,
-      transactions,
-      attendance,
-      classSessions,
-      gradeLevels,
-      studentGrades,
-    );
+    await _repository.saveSnapshot(_buildSnapshot());
     _recalculateBalances();
     notifyListeners();
   }
 
   Future<void> updateConsentDoc(String newConsentDoc) async {
     consentDocumentText = newConsentDoc;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('consentDocumentText', newConsentDoc);
-    notifyListeners();
+    await _saveLocal();
   }
 
   Future<void> savePriceRules(List<PriceRule> rules) async {
     priceRules = rules;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList('priceRules', rules.map((r) => jsonEncode(r.toJson())).toList());
-    _recalculateBalances();
-    notifyListeners();
+    await _saveLocal();
   }
 
   Future<void> addPriceRule(PriceRule rule) async {
@@ -113,94 +148,214 @@ class ClubController extends ChangeNotifier {
     await savePriceRules(priceRules);
   }
 
-  // --- One-Way Export ---
+  // --- Export & Import ---
   bool isSyncing = false;
-  Future<void> exportToExcel() async {
-    if (isSyncing) return;
+
+  bool get _isDesktop =>
+      !kIsWeb && (Platform.isLinux || Platform.isWindows || Platform.isMacOS);
+
+  Future<bool> exportToExcel() async {
+    if (isSyncing) return false;
     isSyncing = true;
     notifyListeners();
 
     try {
-      await _dataExchangeService.exportDatabaseToExcel(
-        members: members,
-        transactions: transactions,
-        attendance: attendance,
-        classSessions: classSessions,
-        gradeLevels: gradeLevels,
-        studentGrades: studentGrades,
-      );
+      final fileBytes = _archiveCodec.encodeExcel(_buildSnapshot());
+      final dateStr = DateTime.now().toIso8601String().substring(0, 10);
+      final fileName = 'DojoManager_Export_$dateStr.xlsx';
+
+      if (_isDesktop) {
+        final saveLocation = await _saveLocationHandler(
+          suggestedName: fileName,
+          acceptedTypeGroups: const [
+            XTypeGroup(label: 'Excel Workbook', extensions: ['xlsx']),
+          ],
+        );
+        if (saveLocation == null) {
+          lastError = null;
+          return false;
+        }
+        await File(saveLocation.path).writeAsBytes(fileBytes);
+      } else {
+        final directory = await getTemporaryDirectory();
+        final filePath = '${directory.path}/$fileName';
+        final file = File(filePath);
+        await file.writeAsBytes(fileBytes);
+
+        await Share.shareXFiles(
+          [XFile(filePath)],
+          text: 'Dojo Manager Database Backup',
+        );
+      }
+      lastError = null;
+      return true;
     } catch (e) {
       lastError = "Export Failed: $e";
+      return false;
     } finally {
       isSyncing = false;
       notifyListeners();
     }
   }
 
-  Future<void> exportToZip() async {
-    if (isSyncing) return;
+  Future<bool> exportToZip() async {
+    if (isSyncing) return false;
     isSyncing = true;
     notifyListeners();
 
     try {
-      await _dataExchangeService.exportDatabaseToZip(
-        members: members,
-        transactions: transactions,
-        attendance: attendance,
-        classSessions: classSessions,
-        gradeLevels: gradeLevels,
-        studentGrades: studentGrades,
+      final images = <String, Uint8List>{};
+      if (!kIsWeb) {
+        for (final member in members) {
+          for (final path in [
+            member.consentSignaturePath,
+            member.consentPhotoPath,
+          ]) {
+            if (path != null && path.isNotEmpty) {
+              final file = File(path);
+              if (await file.exists()) {
+                final fileName = path.split('/').last.split('\\').last;
+                images[fileName] = await file.readAsBytes();
+              }
+            }
+          }
+        }
+      }
+
+      final zipBytes = _archiveCodec.encodeZip(
+        _buildSnapshot(),
+        images: images,
       );
+
+      final dateStr = DateTime.now().toIso8601String().substring(0, 10);
+      final fileName = 'DojoManager_Backup_$dateStr.zip';
+
+      if (_isDesktop) {
+        final saveLocation = await _saveLocationHandler(
+          suggestedName: fileName,
+          acceptedTypeGroups: const [
+            XTypeGroup(label: 'Zip Archive', extensions: ['zip']),
+          ],
+        );
+        if (saveLocation == null) {
+          lastError = null;
+          return false;
+        }
+        await File(saveLocation.path).writeAsBytes(zipBytes);
+      } else {
+        final directory = await getTemporaryDirectory();
+        final filePath = '${directory.path}/$fileName';
+        final file = File(filePath);
+        await file.writeAsBytes(zipBytes);
+
+        await Share.shareXFiles(
+          [XFile(filePath)],
+          text: 'Dojo Manager Database Full Backup (Zip)',
+        );
+      }
+      lastError = null;
+      return true;
     } catch (e) {
       lastError = "Zip Export Failed: $e";
+      return false;
     } finally {
       isSyncing = false;
       notifyListeners();
     }
   }
 
-  Future<void> importExcel() async {
-    if (isSyncing) return;
-    try {
-      FilePickerResult? result = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: ['xlsx'],
-      );
+  Future<void> importArchiveBytes(
+    Uint8List bytes, {
+    required String fileName,
+    Directory? mediaDirectory,
+  }) async {
+    final lowerName = fileName.toLowerCase();
+    ClubSnapshot incomingSnapshot;
 
-      if (result != null && result.files.single.path != null) {
-        isSyncing = true;
-        notifyListeners();
+    if (lowerName.endsWith('.zip')) {
+      final bundle = _archiveCodec.decodeZip(bytes);
+      incomingSnapshot = bundle.snapshot;
 
-        final File file = File(result.files.single.path!);
-        final bytes = await file.readAsBytes();
-        
-        final parsedData = await _dataExchangeService.importFromExcel(bytes);
-
-        // Merge logic: Upsert by ID
-        void mergeList<T>(List<dynamic> parsed, List<T> current, String Function(T) getId, String Function(dynamic) getParsedId) {
-            for (var incoming in parsed) {
-                final incId = getParsedId(incoming);
-                final index = current.indexWhere((e) => getId(e) == incId);
-                if (index != -1) {
-                  current[index] = incoming as T;
-                } else {
-                  current.add(incoming as T);
-                }
-            }
+      if (!kIsWeb && bundle.images.isNotEmpty) {
+        final targetDir = mediaDirectory ?? await _mediaDirectoryProvider();
+        if (!await targetDir.exists()) {
+          await targetDir.create(recursive: true);
+        }
+        final restoredPaths = <String, String>{};
+        for (final entry in bundle.images.entries) {
+          final outPath = '${targetDir.path}/${entry.key}';
+          await File(outPath).writeAsBytes(entry.value);
+          restoredPaths[entry.key] = outPath;
         }
 
-        mergeList<Member>(parsedData['members'] ?? [], members, (m) => m.id, (m) => m.id);
-        mergeList<Transaction>(parsedData['transactions'] ?? [], transactions, (t) => t.id, (t) => t.id);
-        mergeList<ClassAttendance>(parsedData['attendance'] ?? [], attendance, (a) => a.id, (a) => a.id);
-        mergeList<ClassSession>(parsedData['classSessions'] ?? [], classSessions, (s) => s.id, (s) => s.id);
-        mergeList<GradeLevel>(parsedData['gradeLevels'] ?? [], gradeLevels, (g) => g.id, (g) => g.id);
-        mergeList<StudentGrade>(parsedData['studentGrades'] ?? [], studentGrades, (g) => g.id, (g) => g.id);
-
-        await _saveLocal();
-        lastError = null; // Clear any old errors if successful
+        for (final member in incomingSnapshot.members) {
+          if (member.consentSignaturePath != null &&
+              member.consentSignaturePath!.isNotEmpty) {
+            final baseName = member.consentSignaturePath!
+                .split('/')
+                .last
+                .split('\\')
+                .last;
+            if (restoredPaths.containsKey(baseName)) {
+              member.consentSignaturePath = restoredPaths[baseName];
+            }
+          }
+          if (member.consentPhotoPath != null &&
+              member.consentPhotoPath!.isNotEmpty) {
+            final baseName = member.consentPhotoPath!
+                .split('/')
+                .last
+                .split('\\')
+                .last;
+            if (restoredPaths.containsKey(baseName)) {
+              member.consentPhotoPath = restoredPaths[baseName];
+            }
+          }
+        }
       }
+    } else {
+      incomingSnapshot = _archiveCodec.decodeExcel(bytes);
+    }
+
+    final merged = _archiveCodec.mergeSnapshots(
+      _buildSnapshot(),
+      incomingSnapshot,
+    );
+    _applySnapshot(merged);
+    await _saveLocal();
+  }
+
+  Future<bool> importExcel() async {
+    if (isSyncing) return false;
+    try {
+      final picked = await _openFileHandler(
+        acceptedTypeGroups: const [
+          XTypeGroup(
+            label: 'Dojo Backups',
+            extensions: ['xlsx', 'zip'],
+          ),
+        ],
+      );
+
+      if (picked == null) {
+        return false;
+      }
+
+      isSyncing = true;
+      notifyListeners();
+
+      final bytes = await picked.readAsBytes();
+      await importArchiveBytes(
+        bytes,
+        fileName: picked.name.isNotEmpty
+            ? picked.name
+            : (picked.path.isNotEmpty ? picked.path : 'import.xlsx'),
+      );
+      lastError = null;
+      return true;
     } catch (e) {
       lastError = "Import Failed: $e";
+      return false;
     } finally {
       isSyncing = false;
       notifyListeners();
@@ -215,8 +370,9 @@ class ClubController extends ChangeNotifier {
 
   // Data actions
   bool hasPaidForSession(String memberId, String sessionId) {
-    return transactions.any((t) =>
-        t.memberId == memberId && t.classSessionId == sessionId);
+    return transactions.any(
+      (t) => t.memberId == memberId && t.classSessionId == sessionId,
+    );
   }
 
   Future<void> addMemberObj(Member member) async {
@@ -247,18 +403,20 @@ class ClubController extends ChangeNotifier {
       classSessionId: classSessionId,
     );
     attendance.add(checkIn);
-    
+
     double currentPrice = getCurrentClassPrice(DateTime.now());
     if (currentPrice > 0) {
-      transactions.add(Transaction.create(
-        memberId: memberId,
-        amount: -currentPrice,
-        description: "Class Fee",
-        classSessionId: classSessionId,
-        type: TransactionType.classFee,
-      ));
+      transactions.add(
+        Transaction.create(
+          memberId: memberId,
+          amount: -currentPrice,
+          description: "Class Fee",
+          classSessionId: classSessionId,
+          type: TransactionType.classFee,
+        ),
+      );
     }
-    
+
     await _saveLocal();
   }
 
@@ -338,7 +496,7 @@ class ClubController extends ChangeNotifier {
       );
       attendance.add(checkIn);
     }
-    
+
     await _saveLocal();
   }
 
@@ -358,7 +516,8 @@ class ClubController extends ChangeNotifier {
     final amPm = now.hour >= 12 ? 'PM' : 'AM';
     final minuteToken = now.minute.toString().padLeft(2, '0');
     final prefix = isGrading ? "Grading - " : "";
-    final name = "$prefix$dayName ${now.month}/${now.day} - $hour:$minuteToken $amPm";
+    final name =
+        "$prefix$dayName ${now.month}/${now.day} - $hour:$minuteToken $amPm";
 
     final session = ClassSession.create(name: name, isGrading: isGrading);
     classSessions.add(session);
@@ -373,6 +532,7 @@ class ClubController extends ChangeNotifier {
         name: session.name,
         dateTime: session.dateTime,
         isCompleted: true,
+        isGrading: session.isGrading,
       );
       await _saveLocal();
     }
@@ -422,11 +582,11 @@ class ClubController extends ChangeNotifier {
         "fam_${DateTime.now().millisecondsSinceEpoch}_${initiator.id.substring(0, 4)}";
 
     final iIndex = members.indexWhere((m) => m.id == initiator.id);
-    if(iIndex != -1) members[iIndex].familyGroupId = newFamilyId;
+    if (iIndex != -1) members[iIndex].familyGroupId = newFamilyId;
 
     for (var o in others) {
-       final oIndex = members.indexWhere((m) => m.id == o.id);
-       if(oIndex != -1) members[oIndex].familyGroupId = newFamilyId;
+      final oIndex = members.indexWhere((m) => m.id == o.id);
+      if (oIndex != -1) members[oIndex].familyGroupId = newFamilyId;
     }
 
     await _saveLocal();
@@ -434,13 +594,13 @@ class ClubController extends ChangeNotifier {
 
   Future<void> addToFamilyGroup(Member member, String familyGroupId) async {
     final iIndex = members.indexWhere((m) => m.id == member.id);
-    if(iIndex != -1) members[iIndex].familyGroupId = familyGroupId;
+    if (iIndex != -1) members[iIndex].familyGroupId = familyGroupId;
     await _saveLocal();
   }
 
   Future<void> removeFromFamilyGroup(Member member) async {
     final iIndex = members.indexWhere((m) => m.id == member.id);
-    if(iIndex != -1) members[iIndex].familyGroupId = null;
+    if (iIndex != -1) members[iIndex].familyGroupId = null;
     await _saveLocal();
   }
 
@@ -468,8 +628,7 @@ class ClubController extends ChangeNotifier {
     transactions.clear();
     attendance.clear();
     classSessions.clear();
-    priceRules = [PriceRule.create(price: 6.0, effectiveDate: DateTime(2000, 1, 1))];
-    await savePriceRules(priceRules);
+    priceRules = ClubSnapshot.defaultPriceRules();
     await _saveLocal();
   }
 }
