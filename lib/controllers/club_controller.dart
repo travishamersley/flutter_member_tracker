@@ -50,17 +50,26 @@ class ClubController extends ChangeNotifier {
 
   List<PriceRule> priceRules = [];
   String consentDocumentText = ClubSnapshot.defaultConsentDocumentText;
+  DateTime consentDocumentUpdatedAt = DateTime(2000, 1, 1);
+
+  List<Member> _deletedMembers = [];
+  List<ClassSession> _deletedClassSessions = [];
+  List<GradeLevel> _deletedGradeLevels = [];
+  List<StudentGrade> _deletedStudentGrades = [];
+  List<PriceRule> _deletedPriceRules = [];
+  Map<String, PriceRule> _knownActivePriceRules = {};
 
   double getCurrentClassPrice(DateTime date) {
-    if (priceRules.isEmpty) return 6.0;
-    final pastRules = priceRules
+    final activeRules = priceRules.where((r) => r.deletedAt == null).toList();
+    if (activeRules.isEmpty) return 6.0;
+    final pastRules = activeRules
         .where(
           (r) =>
               r.effectiveDate.isBefore(date) ||
               r.effectiveDate.isAtSameMomentAs(date),
         )
         .toList();
-    if (pastRules.isEmpty) return priceRules.first.price;
+    if (pastRules.isEmpty) return activeRules.first.price;
     pastRules.sort((a, b) => b.effectiveDate.compareTo(a.effectiveDate));
     return pastRules.first.price;
   }
@@ -91,29 +100,48 @@ class ClubController extends ChangeNotifier {
       sessions.where((s) => s.isCompleted).toList();
 
   ClubSnapshot _buildSnapshot() {
+    final activeRules = (priceRules.isNotEmpty || _deletedPriceRules.isNotEmpty)
+        ? priceRules
+        : ClubSnapshot.defaultPriceRules();
     return ClubSnapshot(
-      members: members,
+      members: [...members, ..._deletedMembers],
       transactions: transactions,
       attendance: attendance,
-      classSessions: classSessions,
-      gradeLevels: gradeLevels,
-      studentGrades: studentGrades,
-      priceRules: priceRules.isNotEmpty
-          ? priceRules
-          : ClubSnapshot.defaultPriceRules(),
+      classSessions: [...classSessions, ..._deletedClassSessions],
+      gradeLevels: [...gradeLevels, ..._deletedGradeLevels],
+      studentGrades: [...studentGrades, ..._deletedStudentGrades],
+      priceRules: [...activeRules, ..._deletedPriceRules],
       consentDocumentText: consentDocumentText,
+      consentDocumentUpdatedAt: consentDocumentUpdatedAt,
     );
   }
 
   void _applySnapshot(ClubSnapshot snapshot) {
-    members = snapshot.members;
+    members = snapshot.activeMembers;
+    _deletedMembers = snapshot.members
+        .where((m) => m.deletedAt != null)
+        .toList();
     transactions = snapshot.transactions;
     attendance = snapshot.attendance;
-    classSessions = snapshot.classSessions;
-    gradeLevels = snapshot.gradeLevels;
-    studentGrades = snapshot.studentGrades;
-    priceRules = snapshot.priceRules;
+    classSessions = snapshot.activeClassSessions;
+    _deletedClassSessions = snapshot.classSessions
+        .where((s) => s.deletedAt != null)
+        .toList();
+    gradeLevels = snapshot.activeGradeLevels;
+    _deletedGradeLevels = snapshot.gradeLevels
+        .where((g) => g.deletedAt != null)
+        .toList();
+    studentGrades = snapshot.activeStudentGrades;
+    _deletedStudentGrades = snapshot.studentGrades
+        .where((sg) => sg.deletedAt != null)
+        .toList();
+    priceRules = snapshot.activePriceRules;
+    _deletedPriceRules = snapshot.priceRules
+        .where((p) => p.deletedAt != null)
+        .toList();
+    _knownActivePriceRules = {for (final r in priceRules) r.id: r};
     consentDocumentText = snapshot.consentDocumentText;
+    consentDocumentUpdatedAt = snapshot.consentDocumentUpdatedAt;
     _recalculateBalances();
   }
 
@@ -140,17 +168,45 @@ class ClubController extends ChangeNotifier {
 
   Future<void> updateConsentDoc(String newConsentDoc) async {
     consentDocumentText = newConsentDoc;
+    consentDocumentUpdatedAt = DateTime.now();
     await _saveLocal();
   }
 
   Future<void> savePriceRules(List<PriceRule> rules) async {
-    priceRules = rules;
+    final now = DateTime.now();
+    final remainingIds = rules.map((r) => r.id).toSet();
+    for (final entry in _knownActivePriceRules.entries) {
+      if (!remainingIds.contains(entry.key)) {
+        _deletedPriceRules.removeWhere((d) => d.id == entry.key);
+        _deletedPriceRules.add(
+          entry.value.copyWith(updatedAt: now, deletedAt: now),
+        );
+      }
+    }
+    for (final r in rules) {
+      _deletedPriceRules.removeWhere((d) => d.id == r.id);
+    }
+    priceRules = List<PriceRule>.from(rules);
+    _knownActivePriceRules = {for (final r in priceRules) r.id: r};
     await _saveLocal();
   }
 
   Future<void> addPriceRule(PriceRule rule) async {
+    _deletedPriceRules.removeWhere((d) => d.id == rule.id);
     priceRules.add(rule);
-    await savePriceRules(priceRules);
+    _knownActivePriceRules[rule.id] = rule;
+    await _saveLocal();
+  }
+
+  Future<void> deletePriceRule(String ruleId) async {
+    final now = DateTime.now();
+    for (final rule in priceRules.where((r) => r.id == ruleId)) {
+      _deletedPriceRules.removeWhere((d) => d.id == rule.id);
+      _deletedPriceRules.add(rule.copyWith(updatedAt: now, deletedAt: now));
+    }
+    priceRules.removeWhere((r) => r.id == ruleId);
+    _knownActivePriceRules.remove(ruleId);
+    await _saveLocal();
   }
 
   // --- Export & Import ---
@@ -443,6 +499,7 @@ class ClubController extends ChangeNotifier {
   Future<void> updateGradeLevel(GradeLevel gradeLevel) async {
     final index = gradeLevels.indexWhere((g) => g.id == gradeLevel.id);
     if (index != -1) {
+      gradeLevel.updatedAt = DateTime.now();
       gradeLevels[index] = gradeLevel;
       await _saveLocal();
       notifyListeners();
@@ -538,6 +595,7 @@ class ClubController extends ChangeNotifier {
         dateTime: session.dateTime,
         isCompleted: true,
         isGrading: session.isGrading,
+        updatedAt: DateTime.now(),
       );
       await _saveLocal();
     }
@@ -583,15 +641,22 @@ class ClubController extends ChangeNotifier {
   // Family Management
 
   Future<void> createFamilyGroup(Member initiator, List<Member> others) async {
+    final now = DateTime.now();
     final String newFamilyId =
-        "fam_${DateTime.now().millisecondsSinceEpoch}_${initiator.id.substring(0, 4)}";
+        "fam_${now.millisecondsSinceEpoch}_${initiator.id.substring(0, 4)}";
 
     final iIndex = members.indexWhere((m) => m.id == initiator.id);
-    if (iIndex != -1) members[iIndex].familyGroupId = newFamilyId;
+    if (iIndex != -1) {
+      members[iIndex].familyGroupId = newFamilyId;
+      members[iIndex].updatedAt = now;
+    }
 
     for (var o in others) {
       final oIndex = members.indexWhere((m) => m.id == o.id);
-      if (oIndex != -1) members[oIndex].familyGroupId = newFamilyId;
+      if (oIndex != -1) {
+        members[oIndex].familyGroupId = newFamilyId;
+        members[oIndex].updatedAt = now;
+      }
     }
 
     await _saveLocal();
@@ -599,32 +664,47 @@ class ClubController extends ChangeNotifier {
 
   Future<void> addToFamilyGroup(Member member, String familyGroupId) async {
     final iIndex = members.indexWhere((m) => m.id == member.id);
-    if (iIndex != -1) members[iIndex].familyGroupId = familyGroupId;
+    if (iIndex != -1) {
+      members[iIndex].familyGroupId = familyGroupId;
+      members[iIndex].updatedAt = DateTime.now();
+    }
     await _saveLocal();
   }
 
   Future<void> removeFromFamilyGroup(Member member) async {
     final iIndex = members.indexWhere((m) => m.id == member.id);
-    if (iIndex != -1) members[iIndex].familyGroupId = null;
+    if (iIndex != -1) {
+      members[iIndex].familyGroupId = null;
+      members[iIndex].updatedAt = DateTime.now();
+    }
     await _saveLocal();
   }
 
   Future<void> updateMember(Member member) async {
     final index = members.indexWhere((m) => m.id == member.id);
     if (index != -1) {
+      member.updatedAt = DateTime.now();
       members[index] = member;
       await _saveLocal();
     }
   }
 
   Future<void> deleteMember(String memberId) async {
+    final now = DateTime.now();
+    for (final m in members.where((m) => m.id == memberId)) {
+      _deletedMembers.removeWhere((d) => d.id == m.id);
+      _deletedMembers.add(m.copyWith(updatedAt: now, deletedAt: now));
+    }
     members.removeWhere((m) => m.id == memberId);
-    // Optionally remove related data like attendance and transactions, or leave them for historical record.
-    // Given the simplicity, we'll just remove the member for now, but keeping related records might cause orphan references.
-    // For safety, let's also remove their attendance and transactions.
+
+    for (final sg in studentGrades.where((g) => g.memberId == memberId)) {
+      _deletedStudentGrades.removeWhere((d) => d.id == sg.id);
+      _deletedStudentGrades.add(sg.copyWith(updatedAt: now, deletedAt: now));
+    }
+    studentGrades.removeWhere((g) => g.memberId == memberId);
+
     transactions.removeWhere((t) => t.memberId == memberId);
     attendance.removeWhere((a) => a.memberId == memberId);
-    studentGrades.removeWhere((g) => g.memberId == memberId);
     await _saveLocal();
   }
 

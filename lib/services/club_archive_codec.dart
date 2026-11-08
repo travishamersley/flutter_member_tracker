@@ -37,6 +37,8 @@ class ClubArchiveCodec {
     'ConsentPhotoPath',
     'ConsentDate',
     'ConsentDocText',
+    'UpdatedAt',
+    'DeletedAt',
   ];
 
   static const List<String> transactionHeaders = [
@@ -64,12 +66,16 @@ class ClubArchiveCodec {
     'DateTime',
     'IsCompleted',
     'IsGrading',
+    'UpdatedAt',
+    'DeletedAt',
   ];
 
   static const List<String> gradeLevelHeaders = [
     'ID',
     'Name',
     'Techniques',
+    'UpdatedAt',
+    'DeletedAt',
   ];
 
   static const List<String> studentGradeHeaders = [
@@ -80,12 +86,16 @@ class ClubArchiveCodec {
     'Notes',
     'AreasOfImprovement',
     'TechniqueRatings',
+    'UpdatedAt',
+    'DeletedAt',
   ];
 
   static const List<String> priceRuleHeaders = [
     'ID',
     'Price',
     'EffectiveDate',
+    'UpdatedAt',
+    'DeletedAt',
   ];
 
   static const List<String> metadataHeaders = [
@@ -152,6 +162,12 @@ class ClubArchiveCodec {
     sheetObject.appendRow(
       _convertToCells(['consentDocumentText', snapshot.consentDocumentText]),
     );
+    sheetObject.appendRow(
+      _convertToCells([
+        'consentDocumentUpdatedAt',
+        snapshot.consentDocumentUpdatedAt.toIso8601String(),
+      ]),
+    );
 
     final fileBytes = excel.save();
     if (fileBytes == null) {
@@ -207,6 +223,7 @@ class ClubArchiveCodec {
     }
 
     String? parsedConsentText;
+    DateTime? parsedConsentUpdatedAt;
     if (excel.tables.containsKey('ClubMetadata')) {
       final sheet = excel.tables['ClubMetadata']!;
       bool isHeader = true;
@@ -218,6 +235,9 @@ class ClubArchiveCodec {
         final strRow = extractRow(row, 2);
         if (strRow[0] == 'consentDocumentText' && strRow[1].isNotEmpty) {
           parsedConsentText = strRow[1];
+        } else if (strRow[0] == 'consentDocumentUpdatedAt' &&
+            strRow[1].isNotEmpty) {
+          parsedConsentUpdatedAt = parseClubDate(strRow[1]);
         }
       }
     }
@@ -259,6 +279,7 @@ class ClubArchiveCodec {
         (row) => PriceRule.fromRow(row),
       ),
       consentDocumentText: parsedConsentText,
+      consentDocumentUpdatedAt: parsedConsentUpdatedAt,
     );
   }
 
@@ -338,59 +359,118 @@ class ClubArchiveCodec {
       return result;
     }
 
+    T selectWinner<T>(
+      T existing,
+      T updated,
+      DateTime Function(T) getUpdatedAt,
+      DateTime? Function(T) getDeletedAt,
+    ) {
+      final existingDeleted = getDeletedAt(existing);
+      final updatedDeleted = getDeletedAt(updated);
+
+      if (existingDeleted != null && updatedDeleted != null) {
+        return !updatedDeleted.isBefore(existingDeleted) ? updated : existing;
+      }
+      if (updatedDeleted != null) {
+        return !updatedDeleted.isBefore(getUpdatedAt(existing))
+            ? updated
+            : existing;
+      }
+      if (existingDeleted != null) {
+        return getUpdatedAt(updated).isAfter(existingDeleted)
+            ? updated
+            : existing;
+      }
+      return !getUpdatedAt(updated).isBefore(getUpdatedAt(existing))
+          ? updated
+          : existing;
+    }
+
     Member mergeMember(Member existing, Member updated) {
+      final winner = selectWinner<Member>(
+        existing,
+        updated,
+        (m) => m.updatedAt,
+        (m) => m.deletedAt,
+      );
+      final loser = identical(winner, updated) ? existing : updated;
+
       final sigPath =
-          (updated.consentSignaturePath != null &&
-              updated.consentSignaturePath!.isNotEmpty)
-          ? updated.consentSignaturePath
-          : existing.consentSignaturePath;
+          (winner.consentSignaturePath != null &&
+              winner.consentSignaturePath!.isNotEmpty)
+          ? winner.consentSignaturePath
+          : loser.consentSignaturePath;
       final photoPath =
-          (updated.consentPhotoPath != null &&
-              updated.consentPhotoPath!.isNotEmpty)
-          ? updated.consentPhotoPath
-          : existing.consentPhotoPath;
-      final cDate = updated.consentDate ?? existing.consentDate;
+          (winner.consentPhotoPath != null &&
+              winner.consentPhotoPath!.isNotEmpty)
+          ? winner.consentPhotoPath
+          : loser.consentPhotoPath;
+      final cDate = winner.consentDate ?? loser.consentDate;
       final cDoc =
-          (updated.consentDocText != null &&
-              updated.consentDocText!.isNotEmpty)
-          ? updated.consentDocText
-          : existing.consentDocText;
+          (winner.consentDocText != null &&
+              winner.consentDocText!.isNotEmpty)
+          ? winner.consentDocText
+          : loser.consentDocText;
       final hasPreservedArtifact =
           sigPath != null || photoPath != null || cDate != null || cDoc != null;
 
+      final effectiveUpdatedAt =
+          (winner.deletedAt != null &&
+              winner.updatedAt.isBefore(winner.deletedAt!))
+          ? winner.deletedAt!
+          : winner.updatedAt;
+
       return Member(
-        id: updated.id,
-        firstName: updated.firstName,
-        lastName: updated.lastName,
-        address: updated.address,
-        email: updated.email,
-        dob: updated.dob,
-        mobile: updated.mobile,
-        homePhone: updated.homePhone,
-        emergencyContact: updated.emergencyContact,
-        medicalHistory: updated.medicalHistory,
-        hasBeenSuspended: updated.hasBeenSuspended,
-        suspendedDetails: updated.suspendedDetails,
-        heardAbout: updated.heardAbout,
-        legalGuardian: updated.legalGuardian,
+        id: winner.id,
+        firstName: winner.firstName,
+        lastName: winner.lastName,
+        address: winner.address,
+        email: winner.email,
+        dob: winner.dob,
+        mobile: winner.mobile,
+        homePhone: winner.homePhone,
+        emergencyContact: winner.emergencyContact,
+        medicalHistory: winner.medicalHistory,
+        hasBeenSuspended: winner.hasBeenSuspended,
+        suspendedDetails: winner.suspendedDetails,
+        heardAbout: winner.heardAbout,
+        legalGuardian: winner.legalGuardian,
         consentSigned:
-            updated.consentSigned ||
-            (existing.consentSigned && hasPreservedArtifact),
-        familyGroupId: updated.familyGroupId,
+            winner.consentSigned ||
+            (loser.consentSigned && hasPreservedArtifact),
+        familyGroupId: winner.familyGroupId,
         balance: existing.balance,
         consentSignaturePath: sigPath,
         consentPhotoPath: photoPath,
         consentDate: cDate,
         consentDocText: cDoc,
+        updatedAt: effectiveUpdatedAt,
+        deletedAt: winner.deletedAt,
       );
     }
 
-    final mergedConsentText =
-        (incoming.consentDocumentText.isNotEmpty &&
-            incoming.consentDocumentText !=
-                ClubSnapshot.defaultConsentDocumentText)
+    final bool useIncomingConsent;
+    if (incoming.consentDocumentUpdatedAt.isAfter(
+      base.consentDocumentUpdatedAt,
+    )) {
+      useIncomingConsent = true;
+    } else if (base.consentDocumentUpdatedAt.isAfter(
+      incoming.consentDocumentUpdatedAt,
+    )) {
+      useIncomingConsent = false;
+    } else {
+      useIncomingConsent =
+          incoming.consentDocumentText.isNotEmpty &&
+          incoming.consentDocumentText !=
+              ClubSnapshot.defaultConsentDocumentText;
+    }
+
+    final mergedConsentText = useIncomingConsent
         ? incoming.consentDocumentText
         : base.consentDocumentText;
+    final mergedConsentUpdatedAt = useIncomingConsent
+        ? incoming.consentDocumentUpdatedAt
+        : base.consentDocumentUpdatedAt;
 
     return ClubSnapshot(
       members: mergeById<Member>(
@@ -413,23 +493,48 @@ class ClubArchiveCodec {
         base.classSessions,
         incoming.classSessions,
         (s) => s.id,
+        (existing, updated) => selectWinner<ClassSession>(
+          existing,
+          updated,
+          (s) => s.updatedAt,
+          (s) => s.deletedAt,
+        ),
       ),
       gradeLevels: mergeById<GradeLevel>(
         base.gradeLevels,
         incoming.gradeLevels,
         (g) => g.id,
+        (existing, updated) => selectWinner<GradeLevel>(
+          existing,
+          updated,
+          (g) => g.updatedAt,
+          (g) => g.deletedAt,
+        ),
       ),
       studentGrades: mergeById<StudentGrade>(
         base.studentGrades,
         incoming.studentGrades,
         (sg) => sg.id,
+        (existing, updated) => selectWinner<StudentGrade>(
+          existing,
+          updated,
+          (sg) => sg.updatedAt,
+          (sg) => sg.deletedAt,
+        ),
       ),
       priceRules: mergeById<PriceRule>(
         base.priceRules,
         incoming.priceRules,
         (p) => p.id,
+        (existing, updated) => selectWinner<PriceRule>(
+          existing,
+          updated,
+          (p) => p.updatedAt,
+          (p) => p.deletedAt,
+        ),
       ),
       consentDocumentText: mergedConsentText,
+      consentDocumentUpdatedAt: mergedConsentUpdatedAt,
     );
   }
 }

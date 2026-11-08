@@ -24,18 +24,48 @@ class PriceRule {
   final String id;
   final double price;
   final DateTime effectiveDate;
+  DateTime updatedAt;
+  DateTime? deletedAt;
+
+  bool get isDeleted => deletedAt != null;
 
   PriceRule({
     required this.id,
     required this.price,
     required this.effectiveDate,
-  });
+    DateTime? updatedAt,
+    this.deletedAt,
+  }) : updatedAt = updatedAt ?? deletedAt ?? DateTime.now();
 
-  factory PriceRule.create({required double price, required DateTime effectiveDate}) {
+  factory PriceRule.create({
+    required double price,
+    required DateTime effectiveDate,
+    DateTime? updatedAt,
+    DateTime? deletedAt,
+  }) {
     return PriceRule(
       id: const Uuid().v4(),
       price: price,
       effectiveDate: effectiveDate,
+      updatedAt: updatedAt,
+      deletedAt: deletedAt,
+    );
+  }
+
+  PriceRule copyWith({
+    String? id,
+    double? price,
+    DateTime? effectiveDate,
+    DateTime? updatedAt,
+    DateTime? deletedAt,
+    bool clearDeletedAt = false,
+  }) {
+    return PriceRule(
+      id: id ?? this.id,
+      price: price ?? this.price,
+      effectiveDate: effectiveDate ?? this.effectiveDate,
+      updatedAt: updatedAt ?? this.updatedAt,
+      deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
     );
   }
 
@@ -43,18 +73,28 @@ class PriceRule {
     'id': id,
     'price': price,
     'effectiveDate': effectiveDate.toIso8601String(),
+    'updatedAt': updatedAt.toIso8601String(),
+    'deletedAt': deletedAt?.toIso8601String(),
   };
 
-  factory PriceRule.fromJson(Map<String, dynamic> json) => PriceRule(
-    id: json['id'].toString(),
-    price: (json['price'] is num)
-        ? (json['price'] as num).toDouble()
-        : double.parse(json['price'].toString()),
-    effectiveDate: requireClubDate(
-      json['effectiveDate']?.toString() ?? '',
-      fieldName: 'PriceRule.effectiveDate',
-    ),
-  );
+  factory PriceRule.fromJson(Map<String, dynamic> json) {
+    final parsedDeletedAt = parseClubDate(json['deletedAt']?.toString() ?? '');
+    return PriceRule(
+      id: json['id'].toString(),
+      price: (json['price'] is num)
+          ? (json['price'] as num).toDouble()
+          : double.parse(json['price'].toString()),
+      effectiveDate: requireClubDate(
+        json['effectiveDate']?.toString() ?? '',
+        fieldName: 'PriceRule.effectiveDate',
+      ),
+      updatedAt:
+          parseClubDate(json['updatedAt']?.toString() ?? '') ??
+          parsedDeletedAt ??
+          DateTime.now(),
+      deletedAt: parsedDeletedAt,
+    );
+  }
 
   factory PriceRule.fromRow(List<dynamic> row) {
     if (row.length < 3) {
@@ -64,6 +104,12 @@ class PriceRule {
     if (price == null) {
       throw FormatException('Invalid price in PriceRule row: "${row[1]}"');
     }
+    final parsedDeletedAt = row.length > 4
+        ? parseClubDate(row[4].toString())
+        : null;
+    final parsedUpdatedAt = row.length > 3
+        ? parseClubDate(row[3].toString())
+        : null;
     return PriceRule(
       id: row[0].toString(),
       price: price,
@@ -71,6 +117,8 @@ class PriceRule {
         row[2].toString(),
         fieldName: 'PriceRule.effectiveDate',
       ),
+      updatedAt: parsedUpdatedAt ?? parsedDeletedAt ?? DateTime.now(),
+      deletedAt: parsedDeletedAt,
     );
   }
 
@@ -78,6 +126,8 @@ class PriceRule {
     id,
     price.toString(),
     effectiveDate.toIso8601String(),
+    updatedAt.toIso8601String(),
+    deletedAt?.toIso8601String() ?? '',
   ];
 }
 
@@ -178,6 +228,10 @@ class Member {
   String? consentPhotoPath;
   DateTime? consentDate;
   String? consentDocText;
+  DateTime updatedAt;
+  DateTime? deletedAt;
+
+  bool get isDeleted => deletedAt != null;
 
   Member({
     required this.id,
@@ -201,7 +255,9 @@ class Member {
     this.consentPhotoPath,
     this.consentDate,
     this.consentDocText,
-  });
+    DateTime? updatedAt,
+    this.deletedAt,
+  }) : updatedAt = updatedAt ?? deletedAt ?? DateTime.now();
 
   factory Member.create({
     required String firstName,
@@ -223,6 +279,8 @@ class Member {
     String? consentPhotoPath,
     DateTime? consentDate,
     String? consentDocText,
+    DateTime? updatedAt,
+    DateTime? deletedAt,
   }) {
     return Member(
       id: const Uuid().v4(),
@@ -245,6 +303,61 @@ class Member {
       consentPhotoPath: consentPhotoPath,
       consentDate: consentDate,
       consentDocText: consentDocText,
+      updatedAt: updatedAt,
+      deletedAt: deletedAt,
+    );
+  }
+
+  Member copyWith({
+    String? id,
+    String? firstName,
+    String? lastName,
+    String? address,
+    String? email,
+    DateTime? dob,
+    String? mobile,
+    String? homePhone,
+    String? emergencyContact,
+    MedicalHistory? medicalHistory,
+    bool? hasBeenSuspended,
+    String? suspendedDetails,
+    String? heardAbout,
+    String? legalGuardian,
+    bool? consentSigned,
+    String? familyGroupId,
+    double? balance,
+    String? consentSignaturePath,
+    String? consentPhotoPath,
+    DateTime? consentDate,
+    String? consentDocText,
+    DateTime? updatedAt,
+    DateTime? deletedAt,
+    bool clearDeletedAt = false,
+  }) {
+    return Member(
+      id: id ?? this.id,
+      firstName: firstName ?? this.firstName,
+      lastName: lastName ?? this.lastName,
+      address: address ?? this.address,
+      email: email ?? this.email,
+      dob: dob ?? this.dob,
+      mobile: mobile ?? this.mobile,
+      homePhone: homePhone ?? this.homePhone,
+      emergencyContact: emergencyContact ?? this.emergencyContact,
+      medicalHistory: medicalHistory ?? this.medicalHistory,
+      hasBeenSuspended: hasBeenSuspended ?? this.hasBeenSuspended,
+      suspendedDetails: suspendedDetails ?? this.suspendedDetails,
+      heardAbout: heardAbout ?? this.heardAbout,
+      legalGuardian: legalGuardian ?? this.legalGuardian,
+      consentSigned: consentSigned ?? this.consentSigned,
+      familyGroupId: familyGroupId ?? this.familyGroupId,
+      balance: balance ?? this.balance,
+      consentSignaturePath: consentSignaturePath ?? this.consentSignaturePath,
+      consentPhotoPath: consentPhotoPath ?? this.consentPhotoPath,
+      consentDate: consentDate ?? this.consentDate,
+      consentDocText: consentDocText ?? this.consentDocText,
+      updatedAt: updatedAt ?? this.updatedAt,
+      deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
     );
   }
 
@@ -287,6 +400,8 @@ class Member {
       'consentPhotoPath': consentPhotoPath,
       'consentDate': consentDate?.toIso8601String(),
       'consentDocText': consentDocText,
+      'updatedAt': updatedAt.toIso8601String(),
+      'deletedAt': deletedAt?.toIso8601String(),
     };
   }
 
@@ -318,6 +433,7 @@ class Member {
       return str;
     }
 
+    final parsedDeletedAt = parseClubDate(json['deletedAt']?.toString() ?? '');
     return Member(
       id: rawId,
       firstName: json['firstName']?.toString() ?? '',
@@ -347,6 +463,11 @@ class Member {
       consentPhotoPath: nonEmptyOrNull(json['consentPhotoPath']),
       consentDate: parseClubDate(json['consentDate']?.toString() ?? ''),
       consentDocText: nonEmptyOrNull(json['consentDocText']),
+      updatedAt:
+          parseClubDate(json['updatedAt']?.toString() ?? '') ??
+          parsedDeletedAt ??
+          DateTime.now(),
+      deletedAt: parsedDeletedAt,
     );
   }
 
@@ -371,6 +492,9 @@ class Member {
     } catch (e) {
       medHist = MedicalHistory();
     }
+
+    final parsedDeletedAt = parseClubDate(getCol(21).toString());
+    final parsedUpdatedAt = parseClubDate(getCol(20).toString());
 
     return Member(
       id: getCol(0).toString(),
@@ -397,6 +521,8 @@ class Member {
       consentPhotoPath: getCol(17).toString().isEmpty ? null : getCol(17).toString(),
       consentDate: parseClubDate(getCol(18).toString()),
       consentDocText: getCol(19).toString().isEmpty ? null : getCol(19).toString(),
+      updatedAt: parsedUpdatedAt ?? parsedDeletedAt ?? DateTime.now(),
+      deletedAt: parsedDeletedAt,
     );
   }
 
@@ -422,6 +548,8 @@ class Member {
       consentPhotoPath ?? "",
       consentDate?.toIso8601String() ?? "",
       consentDocText ?? "",
+      updatedAt.toIso8601String(),
+      deletedAt?.toIso8601String() ?? "",
     ];
   }
 }
@@ -549,6 +677,10 @@ class ClassSession {
   final DateTime dateTime;
   final bool isCompleted;
   final bool isGrading; // New field
+  DateTime updatedAt;
+  DateTime? deletedAt;
+
+  bool get isDeleted => deletedAt != null;
 
   ClassSession({
     required this.id,
@@ -556,15 +688,46 @@ class ClassSession {
     required this.dateTime,
     this.isCompleted = false,
     this.isGrading = false,
-  });
+    DateTime? updatedAt,
+    this.deletedAt,
+  }) : updatedAt = updatedAt ?? deletedAt ?? DateTime.now();
 
-  factory ClassSession.create({required String name, bool isGrading = false}) {
+  factory ClassSession.create({
+    required String name,
+    bool isGrading = false,
+    DateTime? updatedAt,
+    DateTime? deletedAt,
+  }) {
+    final now = DateTime.now();
     return ClassSession(
       id: const Uuid().v4(),
       name: name,
-      dateTime: DateTime.now(),
+      dateTime: now,
       isCompleted: false,
       isGrading: isGrading,
+      updatedAt: updatedAt ?? now,
+      deletedAt: deletedAt,
+    );
+  }
+
+  ClassSession copyWith({
+    String? id,
+    String? name,
+    DateTime? dateTime,
+    bool? isCompleted,
+    bool? isGrading,
+    DateTime? updatedAt,
+    DateTime? deletedAt,
+    bool clearDeletedAt = false,
+  }) {
+    return ClassSession(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      dateTime: dateTime ?? this.dateTime,
+      isCompleted: isCompleted ?? this.isCompleted,
+      isGrading: isGrading ?? this.isGrading,
+      updatedAt: updatedAt ?? this.updatedAt,
+      deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
     );
   }
 
@@ -574,26 +737,43 @@ class ClassSession {
     'dateTime': dateTime.toIso8601String(),
     'isCompleted': isCompleted,
     'isGrading': isGrading,
+    'updatedAt': updatedAt.toIso8601String(),
+    'deletedAt': deletedAt?.toIso8601String(),
   };
 
-  factory ClassSession.fromJson(Map<String, dynamic> json) => ClassSession(
-    id: json['id'].toString(),
-    name: json['name']?.toString() ?? '',
-    dateTime: requireClubDate(
-      json['dateTime']?.toString() ?? '',
-      fieldName: 'ClassSession.dateTime',
-    ),
-    isCompleted:
-        json['isCompleted'] == true ||
-        json['isCompleted']?.toString().toLowerCase() == 'true',
-    isGrading:
-        json['isGrading'] == true ||
-        json['isGrading']?.toString().toLowerCase() == 'true',
-  );
+  factory ClassSession.fromJson(Map<String, dynamic> json) {
+    final parsedDeletedAt = parseClubDate(json['deletedAt']?.toString() ?? '');
+    return ClassSession(
+      id: json['id'].toString(),
+      name: json['name']?.toString() ?? '',
+      dateTime: requireClubDate(
+        json['dateTime']?.toString() ?? '',
+        fieldName: 'ClassSession.dateTime',
+      ),
+      isCompleted:
+          json['isCompleted'] == true ||
+          json['isCompleted']?.toString().toLowerCase() == 'true',
+      isGrading:
+          json['isGrading'] == true ||
+          json['isGrading']?.toString().toLowerCase() == 'true',
+      updatedAt:
+          parseClubDate(json['updatedAt']?.toString() ?? '') ??
+          parsedDeletedAt ??
+          DateTime.now(),
+      deletedAt: parsedDeletedAt,
+    );
+  }
 
   factory ClassSession.fromRow(List<dynamic> row) {
-    if (row.length < 3)
+    if (row.length < 3) {
       throw Exception("Invalid row received for ClassSession");
+    }
+    final parsedDeletedAt = row.length > 6
+        ? parseClubDate(row[6].toString())
+        : null;
+    final parsedUpdatedAt = row.length > 5
+        ? parseClubDate(row[5].toString())
+        : null;
     return ClassSession(
       id: row[0].toString(),
       name: row[1].toString(),
@@ -607,11 +787,21 @@ class ClassSession {
       isGrading: (row.length > 4)
           ? (row[4].toString().toLowerCase() == 'true')
           : false,
+      updatedAt: parsedUpdatedAt ?? parsedDeletedAt ?? DateTime.now(),
+      deletedAt: parsedDeletedAt,
     );
   }
 
   List<dynamic> toRow() {
-    return [id, name, dateTime.toIso8601String(), isCompleted.toString(), isGrading.toString()];
+    return [
+      id,
+      name,
+      dateTime.toIso8601String(),
+      isCompleted.toString(),
+      isGrading.toString(),
+      updatedAt.toIso8601String(),
+      deletedAt?.toIso8601String() ?? "",
+    ];
   }
 }
 
@@ -724,18 +914,48 @@ class GradeLevel {
   final String id;
   String name;
   List<String> techniques;
+  DateTime updatedAt;
+  DateTime? deletedAt;
+
+  bool get isDeleted => deletedAt != null;
 
   GradeLevel({
     required this.id,
     required this.name,
     this.techniques = const [],
-  });
+    DateTime? updatedAt,
+    this.deletedAt,
+  }) : updatedAt = updatedAt ?? deletedAt ?? DateTime.now();
 
-  factory GradeLevel.create({required String name, List<String> techniques = const []}) {
+  factory GradeLevel.create({
+    required String name,
+    List<String> techniques = const [],
+    DateTime? updatedAt,
+    DateTime? deletedAt,
+  }) {
     return GradeLevel(
       id: const Uuid().v4(),
       name: name,
       techniques: techniques,
+      updatedAt: updatedAt,
+      deletedAt: deletedAt,
+    );
+  }
+
+  GradeLevel copyWith({
+    String? id,
+    String? name,
+    List<String>? techniques,
+    DateTime? updatedAt,
+    DateTime? deletedAt,
+    bool clearDeletedAt = false,
+  }) {
+    return GradeLevel(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      techniques: techniques ?? List<String>.from(this.techniques),
+      updatedAt: updatedAt ?? this.updatedAt,
+      deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
     );
   }
 
@@ -743,6 +963,8 @@ class GradeLevel {
     'id': id,
     'name': name,
     'techniques': techniques,
+    'updatedAt': updatedAt.toIso8601String(),
+    'deletedAt': deletedAt?.toIso8601String(),
   };
 
   factory GradeLevel.fromJson(Map<String, dynamic> json) {
@@ -756,10 +978,16 @@ class GradeLevel {
         parsedTechniques = decoded.map((e) => e.toString()).toList();
       } catch (_) {}
     }
+    final parsedDeletedAt = parseClubDate(json['deletedAt']?.toString() ?? '');
     return GradeLevel(
       id: json['id'].toString(),
       name: json['name']?.toString() ?? '',
       techniques: parsedTechniques,
+      updatedAt:
+          parseClubDate(json['updatedAt']?.toString() ?? '') ??
+          parsedDeletedAt ??
+          DateTime.now(),
+      deletedAt: parsedDeletedAt,
     );
   }
 
@@ -774,15 +1002,30 @@ class GradeLevel {
       } catch (_) {}
     }
 
+    final parsedDeletedAt = row.length > 4
+        ? parseClubDate(row[4].toString())
+        : null;
+    final parsedUpdatedAt = row.length > 3
+        ? parseClubDate(row[3].toString())
+        : null;
+
     return GradeLevel(
       id: row[0].toString(),
       name: row[1].toString(),
       techniques: parsedTechniques,
+      updatedAt: parsedUpdatedAt ?? parsedDeletedAt ?? DateTime.now(),
+      deletedAt: parsedDeletedAt,
     );
   }
 
   List<dynamic> toRow() {
-    return [id, name, jsonEncode(techniques)];
+    return [
+      id,
+      name,
+      jsonEncode(techniques),
+      updatedAt.toIso8601String(),
+      deletedAt?.toIso8601String() ?? "",
+    ];
   }
 }
 
@@ -794,6 +1037,10 @@ class StudentGrade {
   final String notes;
   final String areasOfImprovement;
   final Map<String, String> techniqueRatings;
+  DateTime updatedAt;
+  DateTime? deletedAt;
+
+  bool get isDeleted => deletedAt != null;
 
   StudentGrade({
     required this.id,
@@ -803,7 +1050,9 @@ class StudentGrade {
     this.notes = "",
     this.areasOfImprovement = "",
     this.techniqueRatings = const {},
-  });
+    DateTime? updatedAt,
+    this.deletedAt,
+  }) : updatedAt = updatedAt ?? deletedAt ?? DateTime.now();
 
   factory StudentGrade.create({
     required String memberId,
@@ -811,15 +1060,46 @@ class StudentGrade {
     String notes = "",
     String areasOfImprovement = "",
     Map<String, String> techniqueRatings = const {},
+    DateTime? updatedAt,
+    DateTime? deletedAt,
   }) {
+    final now = DateTime.now();
     return StudentGrade(
       id: const Uuid().v4(),
       memberId: memberId,
       gradeId: gradeId,
-      date: DateTime.now(),
+      date: now,
       notes: notes,
       areasOfImprovement: areasOfImprovement,
       techniqueRatings: techniqueRatings,
+      updatedAt: updatedAt ?? now,
+      deletedAt: deletedAt,
+    );
+  }
+
+  StudentGrade copyWith({
+    String? id,
+    String? memberId,
+    String? gradeId,
+    DateTime? date,
+    String? notes,
+    String? areasOfImprovement,
+    Map<String, String>? techniqueRatings,
+    DateTime? updatedAt,
+    DateTime? deletedAt,
+    bool clearDeletedAt = false,
+  }) {
+    return StudentGrade(
+      id: id ?? this.id,
+      memberId: memberId ?? this.memberId,
+      gradeId: gradeId ?? this.gradeId,
+      date: date ?? this.date,
+      notes: notes ?? this.notes,
+      areasOfImprovement: areasOfImprovement ?? this.areasOfImprovement,
+      techniqueRatings:
+          techniqueRatings ?? Map<String, String>.from(this.techniqueRatings),
+      updatedAt: updatedAt ?? this.updatedAt,
+      deletedAt: clearDeletedAt ? null : (deletedAt ?? this.deletedAt),
     );
   }
 
@@ -831,6 +1111,8 @@ class StudentGrade {
     'notes': notes,
     'areasOfImprovement': areasOfImprovement,
     'techniqueRatings': techniqueRatings,
+    'updatedAt': updatedAt.toIso8601String(),
+    'deletedAt': deletedAt?.toIso8601String(),
   };
 
   factory StudentGrade.fromJson(Map<String, dynamic> json) {
@@ -847,6 +1129,8 @@ class StudentGrade {
       } catch (_) {}
     }
 
+    final parsedDeletedAt = parseClubDate(json['deletedAt']?.toString() ?? '');
+
     return StudentGrade(
       id: json['id'].toString(),
       memberId: json['memberId'].toString(),
@@ -858,6 +1142,11 @@ class StudentGrade {
       notes: json['notes']?.toString() ?? '',
       areasOfImprovement: json['areasOfImprovement']?.toString() ?? '',
       techniqueRatings: parsedRatings,
+      updatedAt:
+          parseClubDate(json['updatedAt']?.toString() ?? '') ??
+          parsedDeletedAt ??
+          DateTime.now(),
+      deletedAt: parsedDeletedAt,
     );
   }
 
@@ -872,6 +1161,13 @@ class StudentGrade {
       } catch (_) {}
     }
 
+    final parsedDeletedAt = row.length > 8
+        ? parseClubDate(row[8].toString())
+        : null;
+    final parsedUpdatedAt = row.length > 7
+        ? parseClubDate(row[7].toString())
+        : null;
+
     return StudentGrade(
       id: row[0].toString(),
       memberId: row[1].toString(),
@@ -880,6 +1176,8 @@ class StudentGrade {
       notes: row.length > 4 ? row[4].toString() : "",
       areasOfImprovement: row.length > 5 ? row[5].toString() : "",
       techniqueRatings: parsedRatings,
+      updatedAt: parsedUpdatedAt ?? parsedDeletedAt ?? DateTime.now(),
+      deletedAt: parsedDeletedAt,
     );
   }
 
@@ -892,6 +1190,8 @@ class StudentGrade {
       notes,
       areasOfImprovement,
       jsonEncode(techniqueRatings),
+      updatedAt.toIso8601String(),
+      deletedAt?.toIso8601String() ?? "",
     ];
   }
 }
@@ -905,6 +1205,7 @@ class ClubSnapshot {
       id: 'default_price_rule',
       price: 6.0,
       effectiveDate: DateTime(2000, 1, 1),
+      updatedAt: DateTime(2000, 1, 1),
     ),
   ];
 
@@ -916,6 +1217,18 @@ class ClubSnapshot {
   final List<StudentGrade> studentGrades;
   final List<PriceRule> priceRules;
   final String consentDocumentText;
+  final DateTime consentDocumentUpdatedAt;
+
+  List<Member> get activeMembers =>
+      members.where((m) => m.deletedAt == null).toList();
+  List<ClassSession> get activeClassSessions =>
+      classSessions.where((s) => s.deletedAt == null).toList();
+  List<GradeLevel> get activeGradeLevels =>
+      gradeLevels.where((g) => g.deletedAt == null).toList();
+  List<StudentGrade> get activeStudentGrades =>
+      studentGrades.where((s) => s.deletedAt == null).toList();
+  List<PriceRule> get activePriceRules =>
+      priceRules.where((p) => p.deletedAt == null).toList();
 
   ClubSnapshot({
     List<Member>? members,
@@ -926,6 +1239,7 @@ class ClubSnapshot {
     List<StudentGrade>? studentGrades,
     List<PriceRule>? priceRules,
     String? consentDocumentText,
+    DateTime? consentDocumentUpdatedAt,
   }) : members = members ?? [],
        transactions = transactions ?? [],
        attendance = attendance ?? [],
@@ -936,7 +1250,14 @@ class ClubSnapshot {
        consentDocumentText =
            (consentDocumentText != null && consentDocumentText.isNotEmpty)
            ? consentDocumentText
-           : defaultConsentDocumentText;
+           : defaultConsentDocumentText,
+       consentDocumentUpdatedAt =
+           consentDocumentUpdatedAt ??
+           ((consentDocumentText != null &&
+                   consentDocumentText.isNotEmpty &&
+                   consentDocumentText != defaultConsentDocumentText)
+               ? DateTime.now()
+               : DateTime(2000, 1, 1));
 
   Map<String, dynamic> toJson() => {
     'version': 2,
@@ -948,6 +1269,7 @@ class ClubSnapshot {
     'studentGrades': studentGrades.map((s) => s.toJson()).toList(),
     'priceRules': priceRules.map((p) => p.toJson()).toList(),
     'consentDocumentText': consentDocumentText,
+    'consentDocumentUpdatedAt': consentDocumentUpdatedAt.toIso8601String(),
   };
 
   factory ClubSnapshot.fromJson(Map<String, dynamic> json) {
@@ -984,6 +1306,9 @@ class ClubSnapshot {
     );
 
     final rawConsent = json['consentDocumentText']?.toString();
+    final parsedConsentUpdatedAt = parseClubDate(
+      json['consentDocumentUpdatedAt']?.toString() ?? '',
+    );
 
     return ClubSnapshot(
       members: parseCollection<Member>(
@@ -1020,6 +1345,7 @@ class ClubSnapshot {
       consentDocumentText: (rawConsent != null && rawConsent.isNotEmpty)
           ? rawConsent
           : defaultConsentDocumentText,
+      consentDocumentUpdatedAt: parsedConsentUpdatedAt,
     );
   }
 }
