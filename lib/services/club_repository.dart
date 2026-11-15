@@ -1,7 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:membership_tracker/models.dart';
+import 'package:membership_tracker/services/auth_service.dart';
+import 'package:membership_tracker/services/club_archive_codec.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -201,6 +204,185 @@ class LocalClubRepository implements ClubRepository {
     }
 
     return ClubSnapshot();
+  }
+}
+
+class SyncException implements Exception {
+  final String message;
+  final int? statusCode;
+
+  SyncException(this.message, {this.statusCode});
+
+  @override
+  String toString() => message;
+}
+
+class RemoteClubRepository implements ClubRepository {
+  static const Set<String> _timestampFields = {
+    'dob',
+    'consentDate',
+    'updatedAt',
+    'deletedAt',
+    'date',
+    'dateTime',
+    'effectiveDate',
+    'consentDocumentUpdatedAt',
+  };
+
+  final AuthService authService;
+  final http.Client _client;
+
+  RemoteClubRepository({
+    required this.authService,
+    http.Client? client,
+  }) : _client = client ?? http.Client();
+
+  Uri _syncUri() {
+    try {
+      return authService.buildEndpointUri('sync.php');
+    } on AuthException catch (e) {
+      throw SyncException(e.message, statusCode: e.statusCode);
+    }
+  }
+
+  Map<String, String> _headers() {
+    final token = authService.bearerToken;
+    if (token == null || token.isEmpty) {
+      throw SyncException('Authentication token is required to sync.', statusCode: 401);
+    }
+    return {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer $token',
+    };
+  }
+
+  String _extractErrorMessage(http.Response response) {
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map && decoded['error'] != null) {
+        return decoded['error'].toString();
+      }
+    } catch (_) {}
+    return 'Sync failed (HTTP ${response.statusCode}).';
+  }
+
+  Map<String, dynamic> _normalizeTimestamps(
+    Map<String, dynamic> source, {
+    required bool toUtc,
+  }) {
+    dynamic transformValue(String? key, dynamic value) {
+      if (value is Map) {
+        return value.map(
+          (k, v) => MapEntry(k.toString(), transformValue(k.toString(), v)),
+        );
+      }
+      if (value is List) {
+        return value.map((item) => transformValue(null, item)).toList();
+      }
+      if (key != null && _timestampFields.contains(key) && value is String) {
+        final parsed = DateTime.tryParse(value);
+        if (parsed != null) {
+          return (toUtc ? parsed.toUtc() : parsed.toLocal()).toIso8601String();
+        }
+      }
+      return value;
+    }
+
+    return Map<String, dynamic>.from(transformValue(null, source) as Map);
+  }
+
+  ClubSnapshot _decodeSnapshotResponse(http.Response response) {
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw SyncException(
+        _extractErrorMessage(response),
+        statusCode: response.statusCode,
+      );
+    }
+    final decoded = jsonDecode(response.body);
+    if (decoded is! Map) {
+      throw SyncException('Invalid snapshot payload returned by server.');
+    }
+    final normalized = _normalizeTimestamps(
+      Map<String, dynamic>.from(decoded),
+      toUtc: false,
+    );
+    return ClubSnapshot.fromJson(normalized);
+  }
+
+  @override
+  Future<ClubSnapshot> loadSnapshot() async {
+    final response = await _client.get(_syncUri(), headers: _headers());
+    return _decodeSnapshotResponse(response);
+  }
+
+  Future<ClubSnapshot> pushAndPullSnapshot(ClubSnapshot snapshot) async {
+    final payload = _normalizeTimestamps(snapshot.toJson(), toUtc: true);
+    final response = await _client.post(
+      _syncUri(),
+      headers: _headers(),
+      body: jsonEncode(payload),
+    );
+    return _decodeSnapshotResponse(response);
+  }
+
+  @override
+  Future<void> saveSnapshot(ClubSnapshot snapshot) async {
+    await pushAndPullSnapshot(snapshot);
+  }
+}
+
+class SyncingClubRepository implements ClubRepository {
+  final ClubRepository localRepository;
+  final RemoteClubRepository remoteRepository;
+  final AuthService authService;
+  final ClubArchiveCodec _codec;
+
+  SyncingClubRepository({
+    ClubRepository? localRepository,
+    required this.remoteRepository,
+    required this.authService,
+    ClubArchiveCodec? codec,
+  }) : localRepository = localRepository ?? LocalClubRepository(),
+       _codec = codec ?? ClubArchiveCodec();
+
+  bool get canSyncRemotely =>
+      authService.hasServerUrl &&
+      authService.isUnlocked &&
+      !authService.isStandaloneMode &&
+      (authService.bearerToken?.isNotEmpty ?? false);
+
+  bool get useDirectRemotePersistence => authService.isWeb && canSyncRemotely;
+
+  @override
+  Future<ClubSnapshot> loadSnapshot() {
+    if (useDirectRemotePersistence) {
+      return remoteRepository.loadSnapshot();
+    }
+    return localRepository.loadSnapshot();
+  }
+
+  @override
+  Future<void> saveSnapshot(ClubSnapshot snapshot) async {
+    if (useDirectRemotePersistence) {
+      await remoteRepository.saveSnapshot(snapshot);
+      return;
+    }
+    await localRepository.saveSnapshot(snapshot);
+  }
+
+  Future<ClubSnapshot> sync() async {
+    if (!canSyncRemotely) {
+      return localRepository.loadSnapshot();
+    }
+    if (useDirectRemotePersistence) {
+      return remoteRepository.loadSnapshot();
+    }
+    final local = await localRepository.loadSnapshot();
+    final remote = await remoteRepository.loadSnapshot();
+    final merged = _codec.mergeSnapshots(local, remote);
+    final authoritative = await remoteRepository.pushAndPullSnapshot(merged);
+    await localRepository.saveSnapshot(authoritative);
+    return authoritative;
   }
 }
 

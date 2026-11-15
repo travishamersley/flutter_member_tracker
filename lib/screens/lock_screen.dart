@@ -44,8 +44,18 @@ class _LockScreenState extends State<LockScreen> {
 
   Future<void> _authenticate() async {
     await _authService.unlockWithBiometrics();
+    if (_authService.isUnlocked) {
+      widget.controller.syncWithServer();
+    }
     if (mounted) {
       setState(() {});
+    }
+  }
+
+  void _handleSignedIn() {
+    widget.controller.syncWithServer();
+    if (mounted) {
+      setState(() => _showLoginScreen = false);
     }
   }
 
@@ -57,11 +67,7 @@ class _LockScreenState extends State<LockScreen> {
         if (_showLoginScreen) {
           return LoginScreen(
             authService: _authService,
-            onSignedIn: () {
-              if (mounted) {
-                setState(() => _showLoginScreen = false);
-              }
-            },
+            onSignedIn: _handleSignedIn,
             onUseStandaloneMode: !_authService.isWeb
                 ? () async {
                     await _authService.setServerUrl('');
@@ -81,11 +87,7 @@ class _LockScreenState extends State<LockScreen> {
         if (_authService.currentUser == null && _authService.hasServerUrl) {
           return LoginScreen(
             authService: _authService,
-            onSignedIn: () {
-              if (mounted) {
-                setState(() {});
-              }
-            },
+            onSignedIn: _handleSignedIn,
             onUseStandaloneMode: !_authService.isWeb
                 ? () async {
                     await _authService.setServerUrl('');

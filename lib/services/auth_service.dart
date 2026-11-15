@@ -224,8 +224,9 @@ class AuthService extends ChangeNotifier {
           );
           _isStandaloneMode = false;
           // On Flutter Web, a valid cached session is immediately active;
-          // on native devices, access is gated behind device biometrics / OS PIN.
-          _isUnlocked = _isWeb;
+          // on native devices, access is gated behind device biometrics / OS PIN
+          // unless already unlocked in this process.
+          _isUnlocked = _isUnlocked || _isWeb;
         }
       } catch (_) {}
     }
@@ -278,7 +279,7 @@ class AuthService extends ChangeNotifier {
     final tokenToRevoke = _bearerToken;
     if (tokenToRevoke != null && tokenToRevoke.isNotEmpty && hasServerUrl) {
       try {
-        final uri = _buildEndpointUri('auth.php');
+        final uri = buildEndpointUri('auth.php');
         await _httpClient.post(
           uri,
           headers: {
@@ -314,7 +315,7 @@ class AuthService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Uri _buildEndpointUri(String endpoint) {
+  Uri buildEndpointUri(String endpoint) {
     final base = _serverUrl.isNotEmpty ? _serverUrl : (_isWeb ? '/api' : '');
     if (base.isEmpty) {
       throw const AuthException('Server URL is not configured.');
@@ -339,7 +340,7 @@ class AuthService extends ChangeNotifier {
       throw const AuthException('Server URL is required to sign in.');
     }
 
-    final uri = _buildEndpointUri('auth.php');
+    final uri = buildEndpointUri('auth.php');
     http.Response response;
     try {
       response = await _httpClient.post(

@@ -10,22 +10,81 @@ class DashboardScreen extends StatelessWidget {
 
   const DashboardScreen({super.key, required this.controller});
 
+  String _formatSyncStatus() {
+    if (controller.isSyncing) {
+      return 'Syncing with server...';
+    }
+    if (controller.syncError != null) {
+      return 'Sync issue: ${controller.syncError}';
+    }
+    final last = controller.lastSyncedAt;
+    if (last != null) {
+      final hh = last.hour.toString().padLeft(2, '0');
+      final mm = last.minute.toString().padLeft(2, '0');
+      return 'Last synced at $hh:$mm';
+    }
+    return 'Online sync ready';
+  }
+
+  Widget _buildSyncBanner() {
+    final hasError = controller.syncError != null && !controller.isSyncing;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 16),
+      color: hasError ? Colors.amber.shade50 : Colors.blueGrey.shade50,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: Row(
+          children: [
+            if (controller.isSyncing)
+              const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            else
+              Icon(
+                hasError ? Icons.cloud_off : Icons.cloud_done_outlined,
+                color: hasError ? Colors.orange.shade800 : Colors.blueGrey.shade700,
+              ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                _formatSyncStatus(),
+                style: TextStyle(
+                  fontSize: 13,
+                  color: hasError ? Colors.orange.shade900 : Colors.blueGrey.shade800,
+                ),
+              ),
+            ),
+            OutlinedButton.icon(
+              key: const Key('dashboard_sync_now_button'),
+              onPressed: controller.isSyncing ? null : () => controller.syncWithServer(),
+              icon: const Icon(Icons.sync, size: 18),
+              label: const Text('Sync Now'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    // Calculate simple stats
-    final totalMembers = controller.members.length;
-    // Today's attendance
-    final now = DateTime.now();
-    final todayAttendance = controller.attendance
-        .where(
-          (a) =>
-              a.date.year == now.year &&
-              a.date.month == now.month &&
-              a.date.day == now.day,
-        )
-        .length;
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final totalMembers = controller.members.length;
+        final now = DateTime.now();
+        final todayAttendance = controller.attendance
+            .where(
+              (a) =>
+                  a.date.year == now.year &&
+                  a.date.month == now.month &&
+                  a.date.day == now.day,
+            )
+            .length;
 
-    return Scaffold(
+        return Scaffold(
       appBar: AppBar(
         title: const Text("Dojo Dashboard"),
         actions: [
@@ -59,6 +118,7 @@ class DashboardScreen extends StatelessWidget {
                   style: TextStyle(color: Colors.red.shade900),
                 ),
               ),
+            if (controller.canSyncRemotely) _buildSyncBanner(),
             _buildStatCard(
               context,
               "Total Members",
@@ -176,6 +236,8 @@ class DashboardScreen extends StatelessWidget {
         ),
       ),
       ),
+    );
+      },
     );
   }
 

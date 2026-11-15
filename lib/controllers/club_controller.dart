@@ -18,7 +18,7 @@ typedef SaveLocationHandler = Future<FileSaveLocation?> Function({
 });
 
 class ClubController extends ChangeNotifier {
-  final ClubRepository _repository;
+  late final ClubRepository _repository;
   final ClubArchiveCodec _archiveCodec;
   final AuthService authService;
   final Future<Directory> Function() _mediaDirectoryProvider;
@@ -32,9 +32,8 @@ class ClubController extends ChangeNotifier {
     Future<Directory> Function()? mediaDirectoryProvider,
     OpenFileHandler? openFileHandler,
     SaveLocationHandler? saveLocationHandler,
-  }) : _repository = repository ?? LocalClubRepository(),
+  }) : authService = authService ?? AuthService(),
        _archiveCodec = archiveCodec ?? ClubArchiveCodec(),
-       authService = authService ?? AuthService(),
        _mediaDirectoryProvider =
            mediaDirectoryProvider ?? getApplicationDocumentsDirectory,
        _openFileHandler =
@@ -46,7 +45,17 @@ class ClubController extends ChangeNotifier {
            (({suggestedName, acceptedTypeGroups}) => getSaveLocation(
                  suggestedName: suggestedName,
                  acceptedTypeGroups: acceptedTypeGroups ?? const [],
-               ));
+               )) {
+    _repository =
+        repository ??
+        SyncingClubRepository(
+          localRepository: LocalClubRepository(),
+          remoteRepository: RemoteClubRepository(authService: this.authService),
+          authService: this.authService,
+          codec: _archiveCodec,
+        );
+  }
+
 
   List<PriceRule> priceRules = [];
   String consentDocumentText = ClubSnapshot.defaultConsentDocumentText;
@@ -76,6 +85,15 @@ class ClubController extends ChangeNotifier {
 
   bool isLoading = true;
   String? lastError;
+  bool isSyncing = false;
+  DateTime? lastSyncedAt;
+  String? syncError;
+  bool _syncPending = false;
+
+  bool get canSyncRemotely {
+    final repo = _repository;
+    return repo is SyncingClubRepository && repo.canSyncRemotely;
+  }
 
   // Data
   List<Member> members = [];
@@ -152,6 +170,12 @@ class ClubController extends ChangeNotifier {
       await authService.init();
       final snapshot = await _repository.loadSnapshot();
       _applySnapshot(snapshot);
+      if (authService.isWeb && canSyncRemotely) {
+        lastSyncedAt = DateTime.now();
+        syncError = null;
+      } else if (canSyncRemotely && !authService.isWeb) {
+        Future<void>.microtask(syncWithServer);
+      }
     } catch (e) {
       lastError = e.toString();
     } finally {
@@ -160,10 +184,55 @@ class ClubController extends ChangeNotifier {
     }
   }
 
-  Future<void> _saveLocal() async {
-    await _repository.saveSnapshot(_buildSnapshot());
-    _recalculateBalances();
+  Future<void> syncWithServer() async {
+    final repo = _repository;
+    if (repo is! SyncingClubRepository || !repo.canSyncRemotely) {
+      return;
+    }
+    if (isSyncing) {
+      _syncPending = true;
+      return;
+    }
+
+    isSyncing = true;
+    syncError = null;
     notifyListeners();
+
+    try {
+      final authoritative = await repo.sync();
+      _applySnapshot(authoritative);
+      lastSyncedAt = DateTime.now();
+      syncError = null;
+    } catch (e) {
+      syncError = e.toString();
+    } finally {
+      isSyncing = false;
+      notifyListeners();
+      if (_syncPending && syncError == null) {
+        _syncPending = false;
+        await syncWithServer();
+      } else {
+        _syncPending = false;
+      }
+    }
+  }
+
+  Future<void> _saveLocal() async {
+    try {
+      await _repository.saveSnapshot(_buildSnapshot());
+      if (authService.isWeb && canSyncRemotely) {
+        lastSyncedAt = DateTime.now();
+        syncError = null;
+      } else if (canSyncRemotely && !authService.isWeb) {
+        Future<void>.microtask(syncWithServer);
+      }
+    } catch (e) {
+      syncError = e.toString();
+      rethrow;
+    } finally {
+      _recalculateBalances();
+      notifyListeners();
+    }
   }
 
   Future<void> updateConsentDoc(String newConsentDoc) async {
@@ -210,7 +279,6 @@ class ClubController extends ChangeNotifier {
   }
 
   // --- Export & Import ---
-  bool isSyncing = false;
 
   bool get _isDesktop =>
       !kIsWeb && (Platform.isLinux || Platform.isWindows || Platform.isMacOS);
