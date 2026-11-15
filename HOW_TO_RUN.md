@@ -1,14 +1,72 @@
 # How to Compile and Run Membership Tracker
 
-This document provides instructions on how to compile, run, and build the Membership Tracker application. Because this application is heavily designed to target the web using Google APIs for backend operations, you will mostly run it in a web browser.
+This document provides instructions on how to run the local PHP + MySQL backend and compile/run the Membership Tracker Flutter application across Web, Desktop, and Android.
 
 ## Prerequisites
 
-1. **Flutter SDK**: Ensure you have installed and set up the [Flutter SDK](https://docs.flutter.dev/get-started/install). 
+1. **Flutter SDK**: Ensure you have installed and set up the [Flutter SDK](https://docs.flutter.dev/get-started/install).
    - The project uses SDK version `>=3.10.8`.
    - Run `flutter doctor` to ensure your setup is complete.
-2. **Google Cloud Project Setup**:
-   Since the app integrates with Google Sign-In and Google Sheets for data access, ensure that the application is authorized via your Google Cloud OAuth Client credentials based on where it's being served (e.g. `localhost` during development).
+2. **Docker / Podman Compose** (for running the backend locally):
+   - Requires Docker with Compose v2 (`docker compose`) or Podman with `podman-compose`.
+   - *(Note on Fedora / Ubuntu 24+ Python 3.12 hosts: legacy `docker-compose` v1 fails on Python 3.12 with `ModuleNotFoundError: No module named 'distutils'`. Install `docker-compose-plugin` or `podman-compose` instead.)*
+
+## Running the Local Backend Server (PHP + MySQL)
+
+A [compose.yaml](compose.yaml) stack is provided at the repository root. It starts:
+- **`db` (`mariadb:11`)**: Automatically creates the `dojo_tracker` database and imports [server/schema.sql](server/schema.sql) on first boot.
+- **`web` ([server/Dockerfile](server/Dockerfile))**: Runs PHP 8.3 + Apache with `pdo_mysql` serving [server/api/](server/api) at `http://localhost:8080/api/`.
+
+### 1. Start the Server & Database
+
+From the repository root:
+
+```bash
+docker compose up --build -d
+# Or, if using Podman with podman-compose:
+podman-compose up --build -d
+```
+
+Verify the API responds once the database finishes initializing:
+
+```bash
+curl http://127.0.0.1:8080/api/oidc.php?action=providers
+```
+
+### 2. Local Configuration & Default Admin Sign-In
+
+Out of the box, [compose.yaml](compose.yaml) passes `DOJO_DB_DSN`, `DOJO_DB_USER`, and `DOJO_DB_PASS` into [server/config.example.php](server/config.example.php), so no extra config file is needed for basic local development.
+
+- **Default Admin Username:** `admin`
+- **Default Admin Password:** `password`
+
+> [!IMPORTANT]
+> For production hosting or custom OIDC provider credentials (Google, Apple, Facebook), copy `server/config.example.php` to `server/config.php` (`server/config.php` is git-ignored) and set strong database credentials, admin password hash, and `oidc_state_secret`.
+
+### 3. Server URL to Enter in the App
+
+Depending on where you launch the Flutter client, enter this **Server URL** on the Sign In screen:
+
+| Client Platform | Server URL |
+| :--- | :--- |
+| **Web (Chrome)** | `http://localhost:8080/api` |
+| **Linux / Windows / macOS Desktop / iOS Simulator** | `http://127.0.0.1:8080/api` |
+| **Android Emulator** | `http://10.0.2.2:8080/api` |
+
+*(When deployed on production shared hosting alongside `build/web`, Flutter Web defaults to `/api` on the same origin.)*
+
+### 4. Stopping & Resetting the Database
+
+```bash
+# Stop containers while preserving database data:
+docker compose down
+
+# Stop containers and wipe the database volume (re-runs schema.sql cleanly next start):
+docker compose down -v
+
+# View live Apache/PHP logs:
+docker compose logs -f web
+```
 
 ## Running the App in Development
 

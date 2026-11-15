@@ -52,3 +52,7 @@ app.*.map.json
 /class_sessions.json
 /grade_levels.json
 /student_grades.json
+
+# Local PHP backend secrets/config
+/server/config.php
+.env
