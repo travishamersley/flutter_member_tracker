@@ -11,7 +11,7 @@ services:
       - "127.0.0.1:3306:3306"
     volumes:
       - dojo_db_data:/var/lib/mysql
-      - ./server/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./server/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro,z
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 5s
@@ -33,7 +33,7 @@ services:
       DOJO_DB_USER: ${DOJO_DB_USER:-dojo_user}
       DOJO_DB_PASS: ${DOJO_DB_PASS:-change_me}
     volumes:
-      - ./server:/var/www/html:ro
+      - ./server:/var/www/html:ro,z
 
 volumes:
   dojo_db_data:
