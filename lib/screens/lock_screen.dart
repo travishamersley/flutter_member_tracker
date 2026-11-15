@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:membership_tracker/controllers/club_controller.dart';
 import 'package:membership_tracker/screens/dashboard_screen.dart';
 import 'package:membership_tracker/screens/login_screen.dart';
+import 'package:membership_tracker/screens/member_portal_screen.dart';
 import 'package:membership_tracker/services/auth_service.dart';
 
 class LockScreen extends StatefulWidget {
@@ -80,8 +81,12 @@ class _LockScreenState extends State<LockScreen> {
           );
         }
 
-        if (_authService.isUnlocked && _authService.currentUser != null) {
-          return DashboardScreen(controller: widget.controller);
+        final unlockedUser = _authService.currentUser;
+        if (_authService.isUnlocked && unlockedUser != null) {
+          if (unlockedUser.isAdmin) {
+            return DashboardScreen(controller: widget.controller);
+          }
+          return MemberPortalScreen(controller: widget.controller);
         }
 
         if (_authService.currentUser == null && _authService.hasServerUrl) {

@@ -10,12 +10,14 @@ class MemberForm extends StatefulWidget {
   final Member? existingMember;
   final ClubController controller;
   final Function(Member) onSubmit;
+  final bool showDisciplinarySection;
 
   const MemberForm({
     super.key,
     this.existingMember,
     required this.controller,
     required this.onSubmit,
+    this.showDisciplinarySection = true,
   });
 
   @override
@@ -334,22 +336,24 @@ class _MemberFormState extends State<MemberForm> {
               ),
 
             _sectionHeader("Other Information"),
-            SwitchListTile(
-              title: const Text(
-                "Have you ever been suspended, expelled or refused admission to any Martial Arts Organisation?",
+            if (widget.showDisciplinarySection) ...[
+              SwitchListTile(
+                title: const Text(
+                  "Have you ever been suspended, expelled or refused admission to any Martial Arts Organisation?",
+                ),
+                value: _hasBeenSuspended,
+                onChanged: (val) {
+                  setState(() => _hasBeenSuspended = val);
+                  _markDirty();
+                },
               ),
-              value: _hasBeenSuspended,
-              onChanged: (val) {
-                setState(() => _hasBeenSuspended = val);
-                _markDirty();
-              },
-            ),
-            if (_hasBeenSuspended)
-              _buildTextField(
-                _suspendedDetailsController,
-                "Details of suspension/refusal",
-                required: false,
-              ),
+              if (_hasBeenSuspended)
+                _buildTextField(
+                  _suspendedDetailsController,
+                  "Details of suspension/refusal",
+                  required: false,
+                ),
+            ],
 
             _buildTextField(
               _heardAboutController,

@@ -551,4 +551,24 @@ class AuthService extends ChangeNotifier {
     } catch (_) {}
     return _currentUser;
   }
+
+  Future<void> addLinkedMemberId(String memberId) async {
+    final user = _currentUser;
+    if (user == null || memberId.isEmpty) return;
+    if (user.linkedMemberIds.contains(memberId)) return;
+    final updated = UserAccount(
+      id: user.id,
+      username: user.username,
+      email: user.email,
+      displayName: user.displayName,
+      roles: user.roles,
+      linkedMemberIds: [...user.linkedMemberIds, memberId],
+    );
+    _currentUser = updated;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(cachedUserPrefsKey, jsonEncode(updated.toJson()));
+    } catch (_) {}
+    notifyListeners();
+  }
 }
