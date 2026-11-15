@@ -6,6 +6,20 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 typedef BiometricAuthenticator = Future<bool> Function();
 
+class OidcProviderInfo {
+  final String id;
+  final String label;
+
+  const OidcProviderInfo({required this.id, required this.label});
+
+  factory OidcProviderInfo.fromJson(Map<String, dynamic> json) {
+    return OidcProviderInfo(
+      id: json['id']?.toString() ?? '',
+      label: json['label']?.toString() ?? json['id']?.toString() ?? '',
+    );
+  }
+}
+
 class Role {
   static const Role admin = Role('Admin');
   static const Role member = Role('Member');
@@ -357,6 +371,10 @@ class AuthService extends ChangeNotifier {
       throw AuthException('Unable to reach server: $e');
     }
 
+    return _decodeAuthResponseAndPersist(response);
+  }
+
+  Future<UserAccount> _decodeAuthResponseAndPersist(http.Response response) async {
     Map<String, dynamic> decoded = {};
     try {
       final raw = jsonDecode(response.body);
@@ -399,5 +417,138 @@ class AuthService extends ChangeNotifier {
 
     notifyListeners();
     return account;
+  }
+
+  Future<List<OidcProviderInfo>> fetchOidcProviders({String? serverUrl}) async {
+    if (serverUrl != null) {
+      await setServerUrl(serverUrl);
+    }
+    if (!hasServerUrl) {
+      return [];
+    }
+    final baseUri = buildEndpointUri('oidc.php');
+    final uri = baseUri.replace(
+      queryParameters: {...baseUri.queryParameters, 'action': 'providers'},
+    );
+    try {
+      final response = await _httpClient.get(uri);
+      if (response.statusCode != 200) {
+        return [];
+      }
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map || decoded['providers'] is! List) {
+        return [];
+      }
+      return (decoded['providers'] as List)
+          .whereType<Map>()
+          .map((p) => OidcProviderInfo.fromJson(Map<String, dynamic>.from(p)))
+          .where((p) => p.id.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<Uri> buildOidcAuthorizeUrl({
+    required String provider,
+    required String redirectUri,
+  }) async {
+    final baseUri = buildEndpointUri('oidc.php');
+    final uri = baseUri.replace(
+      queryParameters: {
+        ...baseUri.queryParameters,
+        'action': 'authorize',
+        'provider': provider,
+        'redirect_uri': redirectUri,
+      },
+    );
+    final response = await _httpClient.get(uri);
+    if (response.statusCode != 200) {
+      throw AuthException(
+        'Failed to start OIDC flow (HTTP ${response.statusCode}).',
+        statusCode: response.statusCode,
+      );
+    }
+    final decoded = jsonDecode(response.body);
+    final urlStr = (decoded is Map ? decoded['authorizeUrl']?.toString() : null) ?? '';
+    if (urlStr.isEmpty) {
+      throw const AuthException('Server returned an empty OIDC authorizeUrl.');
+    }
+    return Uri.parse(urlStr);
+  }
+
+  Future<UserAccount> completeOidcLogin({
+    required String provider,
+    String? idToken,
+    String? code,
+    String? redirectUri,
+    String? state,
+    String? serverUrl,
+  }) async {
+    lastError = null;
+    if (serverUrl != null) {
+      await setServerUrl(serverUrl);
+    }
+    if (!hasServerUrl) {
+      lastError = 'Server URL is required for OIDC sign in.';
+      notifyListeners();
+      throw const AuthException('Server URL is required for OIDC sign in.');
+    }
+
+    final uri = buildEndpointUri('oidc.php');
+    http.Response response;
+    try {
+      response = await _httpClient.post(
+        uri,
+        headers: const {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'provider': provider,
+          if (idToken != null && idToken.isNotEmpty) 'id_token': idToken,
+          if (code != null && code.isNotEmpty) 'code': code,
+          if (redirectUri != null && redirectUri.isNotEmpty)
+            'redirect_uri': redirectUri,
+          if (state != null && state.isNotEmpty) 'state': state,
+        }),
+      );
+    } catch (e) {
+      lastError = 'Unable to reach server: $e';
+      notifyListeners();
+      throw AuthException('Unable to reach server: $e');
+    }
+
+    return _decodeAuthResponseAndPersist(response);
+  }
+
+  Future<UserAccount?> refreshCurrentUser() async {
+    final token = _bearerToken;
+    if (!hasServerUrl || token == null || token.isEmpty) {
+      return _currentUser;
+    }
+    try {
+      final uri = buildEndpointUri('auth.php');
+      final response = await _httpClient.get(
+        uri,
+        headers: {'Authorization': 'Bearer $token'},
+      );
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map && decoded['user'] is Map) {
+          final account = UserAccount.fromJson(
+            Map<String, dynamic>.from(decoded['user'] as Map),
+          );
+          _currentUser = account;
+          try {
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setString(
+              cachedUserPrefsKey,
+              jsonEncode(account.toJson()),
+            );
+          } catch (_) {}
+          notifyListeners();
+          return account;
+        }
+      }
+    } catch (_) {}
+    return _currentUser;
   }
 }

@@ -583,39 +583,244 @@ function upsertConsentSetting(PDO $pdo, ?string $consentText, ?string $consentUp
     ]);
 }
 
-function exportClubSnapshot(PDO $pdo): array
+function resolveAllowedMemberIdsForUser(PDO $pdo, array $user): array
 {
-    $membersStmt = $pdo->prepare('SELECT * FROM members ORDER BY first_name ASC, last_name ASC, id ASC');
-    $membersStmt->execute();
-    $members = [];
-    while ($row = $membersStmt->fetch()) {
-        $members[] = [
-            'id' => (string)$row['id'],
-            'firstName' => (string)$row['first_name'],
-            'lastName' => (string)$row['last_name'],
-            'address' => (string)$row['address'],
-            'email' => (string)$row['email'],
-            'dob' => fromSqlDateTime($row['dob']) ?? '2000-01-01T00:00:00.000000Z',
-            'mobile' => (string)$row['mobile'],
-            'homePhone' => (string)$row['home_phone'],
-            'emergencyContact' => (string)$row['emergency_contact'],
-            'medicalHistory' => decodeJsonObjectField($row['medical_history'], []),
-            'hasBeenSuspended' => ((int)$row['has_been_suspended']) === 1,
-            'suspendedDetails' => $row['suspended_details'],
-            'heardAbout' => (string)$row['heard_about'],
-            'legalGuardian' => $row['legal_guardian'],
-            'consentSigned' => ((int)$row['consent_signed']) === 1,
-            'familyGroupId' => $row['family_group_id'],
-            'consentSignaturePath' => $row['consent_signature_path'],
-            'consentPhotoPath' => $row['consent_photo_path'],
-            'consentDate' => fromSqlDateTime($row['consent_date']),
-            'consentDocText' => $row['consent_doc_text'],
-            'updatedAt' => fromSqlDateTime($row['updated_at']),
-            'deletedAt' => fromSqlDateTime($row['deleted_at']),
-        ];
+    $seedIds = [];
+    foreach (($user['linkedMemberIds'] ?? []) as $mid) {
+        $trimmed = trim((string)$mid);
+        if ($trimmed !== '') {
+            $seedIds[$trimmed] = true;
+        }
+    }
+    if (empty($seedIds)) {
+        return [];
     }
 
-    $sessionsStmt = $pdo->prepare('SELECT * FROM class_sessions ORDER BY date_time ASC, id ASC');
+    $idList = array_keys($seedIds);
+    $placeholders = implode(', ', array_fill(0, count($idList), '?'));
+    $fgStmt = $pdo->prepare(
+        "SELECT DISTINCT family_group_id FROM members "
+        . "WHERE deleted_at IS NULL AND family_group_id IS NOT NULL AND family_group_id != '' "
+        . "AND id IN ($placeholders)"
+    );
+    $fgStmt->execute($idList);
+    $familyGroups = [];
+    while ($row = $fgStmt->fetch()) {
+        $fg = trim((string)$row['family_group_id']);
+        if ($fg !== '') {
+            $familyGroups[] = $fg;
+        }
+    }
+
+    if (!empty($familyGroups)) {
+        $fgPlaceholders = implode(', ', array_fill(0, count($familyGroups), '?'));
+        $expandStmt = $pdo->prepare(
+            "SELECT id FROM members WHERE deleted_at IS NULL AND family_group_id IN ($fgPlaceholders)"
+        );
+        $expandStmt->execute($familyGroups);
+        while ($row = $expandStmt->fetch()) {
+            $seedIds[(string)$row['id']] = true;
+        }
+    }
+
+    return array_keys($seedIds);
+}
+
+function upsertScopedMembersForUser(PDO $pdo, array $user, array $members, DateTimeImmutable $now): void
+{
+    $userId = (string)($user['id'] ?? '');
+    $allowedIds = array_fill_keys(resolveAllowedMemberIdsForUser($pdo, $user), true);
+
+    // Resolve the existing family_group_id to inherit for self-registered members.
+    $defaultFamilyGroupId = null;
+    if (!empty($allowedIds)) {
+        $idList = array_keys($allowedIds);
+        $placeholders = implode(', ', array_fill(0, count($idList), '?'));
+        $fgStmt = $pdo->prepare(
+            "SELECT family_group_id FROM members WHERE id IN ($placeholders) AND family_group_id IS NOT NULL AND family_group_id != '' LIMIT 1"
+        );
+        $fgStmt->execute($idList);
+        $fgRow = $fgStmt->fetch();
+        if ($fgRow && !empty($fgRow['family_group_id'])) {
+            $defaultFamilyGroupId = (string)$fgRow['family_group_id'];
+        }
+    }
+
+    $selectStmt = $pdo->prepare(
+        'SELECT id, has_been_suspended, suspended_details, family_group_id, updated_at, deleted_at, '
+        . 'consent_signature_path, consent_photo_path, consent_date, consent_doc_text '
+        . 'FROM members WHERE id = :id LIMIT 1'
+    );
+    $updateStmt = $pdo->prepare(
+        'UPDATE members SET '
+        . 'first_name = :first_name, last_name = :last_name, address = :address, email = :email, '
+        . 'dob = :dob, mobile = :mobile, home_phone = :home_phone, emergency_contact = :emergency_contact, '
+        . 'medical_history = :medical_history, heard_about = :heard_about, legal_guardian = :legal_guardian, '
+        . 'consent_signed = :consent_signed, consent_signature_path = :consent_signature_path, '
+        . 'consent_photo_path = :consent_photo_path, consent_date = :consent_date, consent_doc_text = :consent_doc_text, '
+        . 'updated_at = :updated_at '
+        . 'WHERE id = :id'
+    );
+    $insertStmt = $pdo->prepare(
+        'INSERT INTO members ('
+        . 'id, first_name, last_name, address, email, dob, mobile, home_phone, emergency_contact, '
+        . 'medical_history, has_been_suspended, suspended_details, heard_about, legal_guardian, '
+        . 'consent_signed, family_group_id, consent_signature_path, consent_photo_path, consent_date, '
+        . 'consent_doc_text, updated_at, deleted_at'
+        . ') VALUES ('
+        . ':id, :first_name, :last_name, :address, :email, :dob, :mobile, :home_phone, :emergency_contact, '
+        . ':medical_history, 0, NULL, :heard_about, :legal_guardian, '
+        . ':consent_signed, :family_group_id, :consent_signature_path, :consent_photo_path, :consent_date, '
+        . ':consent_doc_text, :updated_at, NULL)'
+    );
+    $linkStmt = $pdo->prepare(
+        'INSERT IGNORE INTO user_member_access (user_id, member_id, granted_by) '
+        . 'VALUES (:user_id, :member_id, :granted_by)'
+    );
+
+    foreach ($members as $item) {
+        if (!is_array($item)) {
+            continue;
+        }
+        $id = trim((string)($item['id'] ?? ''));
+        if ($id === '') {
+            continue;
+        }
+
+        $selectStmt->execute([':id' => $id]);
+        $existing = $selectStmt->fetch();
+        $incomingUpdatedAt = parseIsoTimestamp($item['updatedAt'] ?? null) ?? $now;
+        $sigPath = nonEmptyOrNull($item['consentSignaturePath'] ?? null);
+        $photoPath = nonEmptyOrNull($item['consentPhotoPath'] ?? null);
+        $consentDateSql = toSqlDateTime($item['consentDate'] ?? null);
+        $consentDocText = nonEmptyOrNull($item['consentDocText'] ?? null);
+        $medHistory = is_array($item['medicalHistory'] ?? null) ? $item['medicalHistory'] : [];
+
+        if ($existing) {
+            if (!isset($allowedIds[$id])) {
+                throw new RuntimeException('Forbidden modification to unlinked member.');
+            }
+            if (!shouldIncomingRecordWin(
+                $existing['updated_at'],
+                $existing['deleted_at'],
+                $incomingUpdatedAt,
+                null
+            )) {
+                continue;
+            }
+            $updateStmt->execute([
+                ':id' => $id,
+                ':first_name' => (string)($item['firstName'] ?? ''),
+                ':last_name' => (string)($item['lastName'] ?? ''),
+                ':address' => (string)($item['address'] ?? ''),
+                ':email' => (string)($item['email'] ?? ''),
+                ':dob' => toSqlDateTime($item['dob'] ?? null, $now),
+                ':mobile' => (string)($item['mobile'] ?? ''),
+                ':home_phone' => (string)($item['homePhone'] ?? ''),
+                ':emergency_contact' => (string)($item['emergencyContact'] ?? ''),
+                ':medical_history' => json_encode($medHistory, JSON_UNESCAPED_UNICODE),
+                ':heard_about' => (string)($item['heardAbout'] ?? ''),
+                ':legal_guardian' => nonEmptyOrNull($item['legalGuardian'] ?? null),
+                ':consent_signed' => !empty($item['consentSigned']) ? 1 : 0,
+                ':consent_signature_path' => $sigPath ?? nonEmptyOrNull($existing['consent_signature_path']),
+                ':consent_photo_path' => $photoPath ?? nonEmptyOrNull($existing['consent_photo_path']),
+                ':consent_date' => $consentDateSql ?? $existing['consent_date'],
+                ':consent_doc_text' => $consentDocText ?? nonEmptyOrNull($existing['consent_doc_text']),
+                ':updated_at' => $incomingUpdatedAt->format('Y-m-d H:i:s.u'),
+            ]);
+        } else {
+            if ($defaultFamilyGroupId === null) {
+                $defaultFamilyGroupId = 'fam_' . preg_replace('/[^a-zA-Z0-9_-]/', '', $userId);
+                if (!empty($allowedIds)) {
+                    $idList = array_keys($allowedIds);
+                    $placeholders = implode(', ', array_fill(0, count($idList), '?'));
+                    $assignFgStmt = $pdo->prepare(
+                        "UPDATE members SET family_group_id = ? WHERE id IN ($placeholders) AND (family_group_id IS NULL OR family_group_id = '')"
+                    );
+                    $assignFgStmt->execute(array_merge([$defaultFamilyGroupId], $idList));
+                }
+            }
+            $insertStmt->execute([
+                ':id' => $id,
+                ':first_name' => (string)($item['firstName'] ?? ''),
+                ':last_name' => (string)($item['lastName'] ?? ''),
+                ':address' => (string)($item['address'] ?? ''),
+                ':email' => (string)($item['email'] ?? ''),
+                ':dob' => toSqlDateTime($item['dob'] ?? null, $now),
+                ':mobile' => (string)($item['mobile'] ?? ''),
+                ':home_phone' => (string)($item['homePhone'] ?? ''),
+                ':emergency_contact' => (string)($item['emergencyContact'] ?? ''),
+                ':medical_history' => json_encode($medHistory, JSON_UNESCAPED_UNICODE),
+                ':heard_about' => (string)($item['heardAbout'] ?? ''),
+                ':legal_guardian' => nonEmptyOrNull($item['legalGuardian'] ?? null),
+                ':consent_signed' => !empty($item['consentSigned']) ? 1 : 0,
+                ':family_group_id' => $defaultFamilyGroupId,
+                ':consent_signature_path' => $sigPath,
+                ':consent_photo_path' => $photoPath,
+                ':consent_date' => $consentDateSql,
+                ':consent_doc_text' => $consentDocText,
+                ':updated_at' => $incomingUpdatedAt->format('Y-m-d H:i:s.u'),
+            ]);
+            $linkStmt->execute([
+                ':user_id' => $userId,
+                ':member_id' => $id,
+                ':granted_by' => 'self_registration',
+            ]);
+            $allowedIds[$id] = true;
+        }
+    }
+}
+
+function exportClubSnapshot(PDO $pdo, ?array $allowedMemberIds = null): array
+{
+    $isScoped = $allowedMemberIds !== null;
+    $allowedIds = $isScoped ? array_values(array_unique(array_filter(array_map('strval', $allowedMemberIds)))) : [];
+
+    $members = [];
+    if (!$isScoped || !empty($allowedIds)) {
+        if ($isScoped) {
+            $placeholders = implode(', ', array_fill(0, count($allowedIds), '?'));
+            $membersStmt = $pdo->prepare(
+                "SELECT * FROM members WHERE deleted_at IS NULL AND id IN ($placeholders) ORDER BY first_name ASC, last_name ASC, id ASC"
+            );
+            $membersStmt->execute($allowedIds);
+        } else {
+            $membersStmt = $pdo->prepare('SELECT * FROM members ORDER BY first_name ASC, last_name ASC, id ASC');
+            $membersStmt->execute();
+        }
+        while ($row = $membersStmt->fetch()) {
+            $members[] = [
+                'id' => (string)$row['id'],
+                'firstName' => (string)$row['first_name'],
+                'lastName' => (string)$row['last_name'],
+                'address' => (string)$row['address'],
+                'email' => (string)$row['email'],
+                'dob' => fromSqlDateTime($row['dob']) ?? '2000-01-01T00:00:00.000000Z',
+                'mobile' => (string)$row['mobile'],
+                'homePhone' => (string)$row['home_phone'],
+                'emergencyContact' => (string)$row['emergency_contact'],
+                'medicalHistory' => decodeJsonObjectField($row['medical_history'], []),
+                'hasBeenSuspended' => ((int)$row['has_been_suspended']) === 1,
+                'suspendedDetails' => $row['suspended_details'],
+                'heardAbout' => (string)$row['heard_about'],
+                'legalGuardian' => $row['legal_guardian'],
+                'consentSigned' => ((int)$row['consent_signed']) === 1,
+                'familyGroupId' => $row['family_group_id'],
+                'consentSignaturePath' => $row['consent_signature_path'],
+                'consentPhotoPath' => $row['consent_photo_path'],
+                'consentDate' => fromSqlDateTime($row['consent_date']),
+                'consentDocText' => $row['consent_doc_text'],
+                'updatedAt' => fromSqlDateTime($row['updated_at']),
+                'deletedAt' => fromSqlDateTime($row['deleted_at']),
+            ];
+        }
+    }
+
+    $sessionsStmt = $pdo->prepare(
+        $isScoped
+            ? 'SELECT * FROM class_sessions WHERE deleted_at IS NULL ORDER BY date_time ASC, id ASC'
+            : 'SELECT * FROM class_sessions ORDER BY date_time ASC, id ASC'
+    );
     $sessionsStmt->execute();
     $classSessions = [];
     while ($row = $sessionsStmt->fetch()) {
@@ -630,36 +835,60 @@ function exportClubSnapshot(PDO $pdo): array
         ];
     }
 
-    $txStmt = $pdo->prepare('SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY date DESC, id ASC');
-    $txStmt->execute();
     $transactions = [];
-    while ($row = $txStmt->fetch()) {
-        $transactions[] = [
-            'id' => (string)$row['id'],
-            'memberId' => (string)$row['member_id'],
-            'amount' => (float)$row['amount'],
-            'date' => fromSqlDateTime($row['date']) ?? '',
-            'description' => (string)$row['description'],
-            'classSessionId' => $row['class_session_id'],
-            'type' => (string)$row['type'],
-        ];
+    if (!$isScoped || !empty($allowedIds)) {
+        if ($isScoped) {
+            $placeholders = implode(', ', array_fill(0, count($allowedIds), '?'));
+            $txStmt = $pdo->prepare(
+                "SELECT * FROM transactions WHERE deleted_at IS NULL AND member_id IN ($placeholders) ORDER BY date DESC, id ASC"
+            );
+            $txStmt->execute($allowedIds);
+        } else {
+            $txStmt = $pdo->prepare('SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY date DESC, id ASC');
+            $txStmt->execute();
+        }
+        while ($row = $txStmt->fetch()) {
+            $transactions[] = [
+                'id' => (string)$row['id'],
+                'memberId' => (string)$row['member_id'],
+                'amount' => (float)$row['amount'],
+                'date' => fromSqlDateTime($row['date']) ?? '',
+                'description' => (string)$row['description'],
+                'classSessionId' => $row['class_session_id'],
+                'type' => (string)$row['type'],
+            ];
+        }
     }
 
-    $attStmt = $pdo->prepare('SELECT * FROM class_attendance WHERE deleted_at IS NULL ORDER BY date DESC, id ASC');
-    $attStmt->execute();
     $attendance = [];
-    while ($row = $attStmt->fetch()) {
-        $attendance[] = [
-            'id' => (string)$row['id'],
-            'memberId' => (string)$row['member_id'],
-            'date' => fromSqlDateTime($row['date']) ?? '',
-            'classType' => $row['class_type'],
-            'classSessionId' => $row['class_session_id'],
-            'isGrading' => ((int)$row['is_grading']) === 1,
-        ];
+    if (!$isScoped || !empty($allowedIds)) {
+        if ($isScoped) {
+            $placeholders = implode(', ', array_fill(0, count($allowedIds), '?'));
+            $attStmt = $pdo->prepare(
+                "SELECT * FROM class_attendance WHERE deleted_at IS NULL AND member_id IN ($placeholders) ORDER BY date DESC, id ASC"
+            );
+            $attStmt->execute($allowedIds);
+        } else {
+            $attStmt = $pdo->prepare('SELECT * FROM class_attendance WHERE deleted_at IS NULL ORDER BY date DESC, id ASC');
+            $attStmt->execute();
+        }
+        while ($row = $attStmt->fetch()) {
+            $attendance[] = [
+                'id' => (string)$row['id'],
+                'memberId' => (string)$row['member_id'],
+                'date' => fromSqlDateTime($row['date']) ?? '',
+                'classType' => $row['class_type'],
+                'classSessionId' => $row['class_session_id'],
+                'isGrading' => ((int)$row['is_grading']) === 1,
+            ];
+        }
     }
 
-    $gradeStmt = $pdo->prepare('SELECT * FROM grade_levels ORDER BY sort_order ASC, id ASC');
+    $gradeStmt = $pdo->prepare(
+        $isScoped
+            ? 'SELECT * FROM grade_levels WHERE deleted_at IS NULL ORDER BY sort_order ASC, id ASC'
+            : 'SELECT * FROM grade_levels ORDER BY sort_order ASC, id ASC'
+    );
     $gradeStmt->execute();
     $gradeLevels = [];
     while ($row = $gradeStmt->fetch()) {
@@ -672,24 +901,38 @@ function exportClubSnapshot(PDO $pdo): array
         ];
     }
 
-    $sgStmt = $pdo->prepare('SELECT * FROM student_grades ORDER BY date DESC, id ASC');
-    $sgStmt->execute();
     $studentGrades = [];
-    while ($row = $sgStmt->fetch()) {
-        $studentGrades[] = [
-            'id' => (string)$row['id'],
-            'memberId' => (string)$row['member_id'],
-            'gradeId' => (string)$row['grade_id'],
-            'date' => fromSqlDateTime($row['date']) ?? '',
-            'notes' => (string)$row['notes'],
-            'areasOfImprovement' => (string)$row['areas_of_improvement'],
-            'techniqueRatings' => decodeJsonObjectField($row['technique_ratings'], []),
-            'updatedAt' => fromSqlDateTime($row['updated_at']),
-            'deletedAt' => fromSqlDateTime($row['deleted_at']),
-        ];
+    if (!$isScoped || !empty($allowedIds)) {
+        if ($isScoped) {
+            $placeholders = implode(', ', array_fill(0, count($allowedIds), '?'));
+            $sgStmt = $pdo->prepare(
+                "SELECT * FROM student_grades WHERE deleted_at IS NULL AND member_id IN ($placeholders) ORDER BY date DESC, id ASC"
+            );
+            $sgStmt->execute($allowedIds);
+        } else {
+            $sgStmt = $pdo->prepare('SELECT * FROM student_grades ORDER BY date DESC, id ASC');
+            $sgStmt->execute();
+        }
+        while ($row = $sgStmt->fetch()) {
+            $studentGrades[] = [
+                'id' => (string)$row['id'],
+                'memberId' => (string)$row['member_id'],
+                'gradeId' => (string)$row['grade_id'],
+                'date' => fromSqlDateTime($row['date']) ?? '',
+                'notes' => (string)$row['notes'],
+                'areasOfImprovement' => (string)$row['areas_of_improvement'],
+                'techniqueRatings' => decodeJsonObjectField($row['technique_ratings'], []),
+                'updatedAt' => fromSqlDateTime($row['updated_at']),
+                'deletedAt' => fromSqlDateTime($row['deleted_at']),
+            ];
+        }
     }
 
-    $ruleStmt = $pdo->prepare('SELECT * FROM price_rules ORDER BY effective_date ASC, id ASC');
+    $ruleStmt = $pdo->prepare(
+        $isScoped
+            ? 'SELECT * FROM price_rules WHERE deleted_at IS NULL ORDER BY effective_date ASC, id ASC'
+            : 'SELECT * FROM price_rules ORDER BY effective_date ASC, id ASC'
+    );
     $ruleStmt->execute();
     $priceRules = [];
     while ($row = $ruleStmt->fetch()) {
@@ -737,18 +980,27 @@ function handleSyncRequest(PDO $pdo, array $config, string $method, array $body,
     }
 
     $roles = $user['roles'] ?? [];
-    if (!in_array('Admin', $roles, true)) {
+    $isAdmin = in_array('Admin', $roles, true);
+    $isMember = in_array('Member', $roles, true);
+    if (!$isAdmin && !$isMember) {
         return [
             'status' => 403,
-            'body' => ['error' => 'Admin role required for full club snapshot sync.'],
+            'body' => ['error' => 'Forbidden.'],
         ];
     }
 
     $upperMethod = strtoupper($method);
     if ($upperMethod === 'GET') {
+        if ($isAdmin) {
+            return [
+                'status' => 200,
+                'body' => exportClubSnapshot($pdo),
+            ];
+        }
+        $allowedIds = resolveAllowedMemberIdsForUser($pdo, $user);
         return [
             'status' => 200,
-            'body' => exportClubSnapshot($pdo),
+            'body' => exportClubSnapshot($pdo, $allowedIds),
         ];
     }
 
@@ -760,46 +1012,63 @@ function handleSyncRequest(PDO $pdo, array $config, string $method, array $body,
             $startedTx = true;
         }
         try {
-            upsertMembers($pdo, is_array($body['members'] ?? null) ? $body['members'] : [], $now);
-            upsertClassSessions($pdo, is_array($body['classSessions'] ?? null) ? $body['classSessions'] : [], $now);
-            upsertGradeLevels($pdo, is_array($body['gradeLevels'] ?? null) ? $body['gradeLevels'] : [], $now);
-            upsertPriceRules($pdo, is_array($body['priceRules'] ?? null) ? $body['priceRules'] : [], $now);
+            if ($isAdmin) {
+                upsertMembers($pdo, is_array($body['members'] ?? null) ? $body['members'] : [], $now);
+                upsertClassSessions($pdo, is_array($body['classSessions'] ?? null) ? $body['classSessions'] : [], $now);
+                upsertGradeLevels($pdo, is_array($body['gradeLevels'] ?? null) ? $body['gradeLevels'] : [], $now);
+                upsertPriceRules($pdo, is_array($body['priceRules'] ?? null) ? $body['priceRules'] : [], $now);
 
-            $memberIds = fetchExistingIdSet($pdo, 'members');
-            $sessionIds = fetchExistingIdSet($pdo, 'class_sessions');
-            $gradeIds = fetchExistingIdSet($pdo, 'grade_levels');
+                $memberIds = fetchExistingIdSet($pdo, 'members');
+                $sessionIds = fetchExistingIdSet($pdo, 'class_sessions');
+                $gradeIds = fetchExistingIdSet($pdo, 'grade_levels');
 
-            upsertTransactions(
-                $pdo,
-                is_array($body['transactions'] ?? null) ? $body['transactions'] : [],
-                $memberIds,
-                $sessionIds,
-                $now
-            );
-            upsertAttendance(
-                $pdo,
-                is_array($body['attendance'] ?? null) ? $body['attendance'] : [],
-                $memberIds,
-                $sessionIds,
-                $now
-            );
-            upsertStudentGrades(
-                $pdo,
-                is_array($body['studentGrades'] ?? null) ? $body['studentGrades'] : [],
-                $memberIds,
-                $gradeIds,
-                $now
-            );
-            upsertConsentSetting(
-                $pdo,
-                isset($body['consentDocumentText']) ? (string)$body['consentDocumentText'] : null,
-                isset($body['consentDocumentUpdatedAt']) ? (string)$body['consentDocumentUpdatedAt'] : null,
-                $now
-            );
+                upsertTransactions(
+                    $pdo,
+                    is_array($body['transactions'] ?? null) ? $body['transactions'] : [],
+                    $memberIds,
+                    $sessionIds,
+                    $now
+                );
+                upsertAttendance(
+                    $pdo,
+                    is_array($body['attendance'] ?? null) ? $body['attendance'] : [],
+                    $memberIds,
+                    $sessionIds,
+                    $now
+                );
+                upsertStudentGrades(
+                    $pdo,
+                    is_array($body['studentGrades'] ?? null) ? $body['studentGrades'] : [],
+                    $memberIds,
+                    $gradeIds,
+                    $now
+                );
+                upsertConsentSetting(
+                    $pdo,
+                    isset($body['consentDocumentText']) ? (string)$body['consentDocumentText'] : null,
+                    isset($body['consentDocumentUpdatedAt']) ? (string)$body['consentDocumentUpdatedAt'] : null,
+                    $now
+                );
+            } else {
+                upsertScopedMembersForUser(
+                    $pdo,
+                    $user,
+                    is_array($body['members'] ?? null) ? $body['members'] : [],
+                    $now
+                );
+            }
 
             if ($startedTx) {
                 $pdo->commit();
             }
+        } catch (RuntimeException $e) {
+            if ($startedTx && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            return [
+                'status' => 403,
+                'body' => ['error' => $e->getMessage()],
+            ];
         } catch (Throwable $e) {
             if ($startedTx && $pdo->inTransaction()) {
                 $pdo->rollBack();
@@ -807,9 +1076,18 @@ function handleSyncRequest(PDO $pdo, array $config, string $method, array $body,
             throw $e;
         }
 
+        if ($isAdmin) {
+            return [
+                'status' => 200,
+                'body' => exportClubSnapshot($pdo),
+            ];
+        }
+
+        $refreshedUser = fetchUserAccount($pdo, (string)$user['id']) ?? $user;
+        $allowedIds = resolveAllowedMemberIdsForUser($pdo, $refreshedUser);
         return [
             'status' => 200,
-            'body' => exportClubSnapshot($pdo),
+            'body' => exportClubSnapshot($pdo, $allowedIds),
         ];
     }
 
