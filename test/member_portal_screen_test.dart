@@ -154,6 +154,7 @@ void main() {
 
       expect(find.byKey(const Key('portal_member_switcher')), findsNothing);
       expect(find.text('Solo Kid'), findsOneWidget);
+      expect(find.text('Member Balance'), findsOneWidget);
       expect(find.byKey(const Key('portal_register_family_button')), findsOneWidget);
     });
 
@@ -283,6 +284,7 @@ void main() {
       await tester.tap(find.text('Gradings'));
       await tester.pumpAndSettle();
       expect(find.textContaining('Blue Belt'), findsOneWidget);
+      expect(find.textContaining('Curriculum: Mae Geri, Oi Zuki'), findsOneWidget);
       expect(find.textContaining('Strong stance'), findsOneWidget);
 
       // Switch to Bob via dropdown

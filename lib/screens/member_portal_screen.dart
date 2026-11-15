@@ -31,20 +31,9 @@ class _MemberPortalScreenState extends State<MemberPortalScreen> {
       return [];
     }
 
-    final familyGroupIds = <String>{};
-    for (final m in widget.controller.members) {
-      if (directIds.contains(m.id) &&
-          m.familyGroupId != null &&
-          m.familyGroupId!.isNotEmpty) {
-        familyGroupIds.add(m.familyGroupId!);
-      }
-    }
-
-    return widget.controller.members.where((m) {
-      if (directIds.contains(m.id)) return true;
-      return m.familyGroupId != null &&
-          familyGroupIds.contains(m.familyGroupId);
-    }).toList();
+    return widget.controller.members
+        .where((m) => directIds.contains(m.id))
+        .toList();
   }
 
   Member? _activeMember(List<Member> linkedMembers) {
@@ -102,6 +91,7 @@ class _MemberPortalScreenState extends State<MemberPortalScreen> {
             controller: widget.controller,
             existingMember: member,
             showDisciplinarySection: false,
+            allowIdentityEdit: false,
             onSubmit: (updated) async {
               await widget.controller.updateMember(updated);
               await widget.controller.syncWithServer();
@@ -233,6 +223,19 @@ class _MemberPortalScreenState extends State<MemberPortalScreen> {
                     fallback: const Text('Signature image not found'),
                   ),
                 ),
+              if (member.consentPhotoPath != null &&
+                  member.consentPhotoPath!.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                MemberMediaImage(
+                  mediaService: widget.controller.mediaService,
+                  memberId: member.id,
+                  kind: MemberMediaKind.photo,
+                  localPathHint: member.consentPhotoPath,
+                  height: 120,
+                  fit: BoxFit.contain,
+                  fallback: const Text('Waiver photo not found'),
+                ),
+              ],
             ],
           ),
         ),
@@ -399,7 +402,7 @@ class _MemberPortalScreenState extends State<MemberPortalScreen> {
                             Text(
                               hasFamily
                                   ? 'Family Group Balance'
-                                  : 'Account Balance',
+                                  : 'Member Balance',
                               style: const TextStyle(
                                 fontWeight: FontWeight.bold,
                               ),
@@ -633,7 +636,10 @@ class _MemberPortalScreenState extends State<MemberPortalScreen> {
         final level = widget.controller.gradeLevels.where(
           (g) => g.id == sg.gradeId,
         );
-        final gradeName = level.isNotEmpty ? level.first.name : sg.gradeId;
+        final matchedLevel = level.isNotEmpty ? level.first : null;
+        final gradeName = matchedLevel != null ? matchedLevel.name : sg.gradeId;
+        final curriculumTechniques =
+            matchedLevel?.techniques ?? const <String>[];
 
         return Card(
           margin: const EdgeInsets.only(bottom: 12),
@@ -650,6 +656,10 @@ class _MemberPortalScreenState extends State<MemberPortalScreen> {
                   ),
                 ),
                 Text(DateFormat('dd/MM/yyyy').format(sg.date)),
+                if (curriculumTechniques.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text('Curriculum: ${curriculumTechniques.join(', ')}'),
+                ],
                 if (sg.notes.isNotEmpty) ...[
                   const SizedBox(height: 6),
                   Text('Notes: ${sg.notes}'),

@@ -62,8 +62,6 @@ function handleUsersRequest(PDO $pdo, array $config, string $method, array $body
     }
 
     if ($upperMethod === 'POST' || $upperMethod === 'PUT') {
-        $action = trim((string)($body['action'] ?? 'update_access'));
-
         $rolesStmt = $pdo->prepare('SELECT id, name FROM roles');
         $rolesStmt->execute();
         $roleNameToId = [];
@@ -71,46 +69,20 @@ function handleUsersRequest(PDO $pdo, array $config, string $method, array $body
             $roleNameToId[(string)$r['name']] = (string)$r['id'];
         }
 
-        if ($action === 'create') {
-            $username = trim((string)($body['username'] ?? ''));
-            $password = (string)($body['password'] ?? '');
-            $email = trim((string)($body['email'] ?? ''));
-            $displayName = trim((string)($body['displayName'] ?? $username));
-            if ($username === '' || $password === '') {
-                return [
-                    'status' => 400,
-                    'body' => ['error' => 'Username and password are required.'],
-                ];
-            }
-
-            $userId = 'user_' . bin2hex(random_bytes(12));
-            $insertStmt = $pdo->prepare(
-                'INSERT INTO users (id, username, password_hash, email, display_name) '
-                . 'VALUES (:id, :username, :password_hash, :email, :display_name)'
-            );
-            $insertStmt->execute([
-                ':id' => $userId,
-                ':username' => $username,
-                ':password_hash' => password_hash($password, PASSWORD_BCRYPT),
-                ':email' => $email !== '' ? $email : null,
-                ':display_name' => $displayName,
-            ]);
-        } else {
-            $userId = trim((string)($body['userId'] ?? ''));
-            if ($userId === '') {
-                return [
-                    'status' => 400,
-                    'body' => ['error' => 'userId is required.'],
-                ];
-            }
-            $existsStmt = $pdo->prepare('SELECT id FROM users WHERE id = :id LIMIT 1');
-            $existsStmt->execute([':id' => $userId]);
-            if (!$existsStmt->fetch()) {
-                return [
-                    'status' => 404,
-                    'body' => ['error' => 'User account not found.'],
-                ];
-            }
+        $userId = trim((string)($body['userId'] ?? ''));
+        if ($userId === '') {
+            return [
+                'status' => 400,
+                'body' => ['error' => 'userId is required.'],
+            ];
+        }
+        $existsStmt = $pdo->prepare('SELECT id FROM users WHERE id = :id LIMIT 1');
+        $existsStmt->execute([':id' => $userId]);
+        if (!$existsStmt->fetch()) {
+            return [
+                'status' => 404,
+                'body' => ['error' => 'User account not found.'],
+            ];
         }
 
         $requestedRoleNames = is_array($body['roles'] ?? null)
@@ -134,7 +106,7 @@ function handleUsersRequest(PDO $pdo, array $config, string $method, array $body
             : [];
 
         // Last-Admin protection check
-        if ($action !== 'create' && !in_array('Admin', $requestedRoleNames, true)) {
+        if (!in_array('Admin', $requestedRoleNames, true)) {
             $currentTarget = fetchUserAccount($pdo, $userId);
             if ($currentTarget !== null && in_array('Admin', $currentTarget['roles'] ?? [], true)) {
                 $otherAdminsStmt = $pdo->prepare(

@@ -469,7 +469,9 @@ function handleOidcRequest(
         }
 
         $email = isset($claims['email']) ? trim((string)$claims['email']) : null;
-        $emailVerified = !isset($claims['email_verified']) || filter_var($claims['email_verified'], FILTER_VALIDATE_BOOLEAN);
+        $emailVerified = isset($claims['email_verified'])
+            ? filter_var($claims['email_verified'], FILTER_VALIDATE_BOOLEAN)
+            : ($providerId === 'facebook');
         $displayName = trim((string)($claims['name'] ?? ($email ?? $subject)));
 
         $findStmt = $pdo->prepare(
@@ -494,6 +496,12 @@ function handleOidcRequest(
         } else {
             $userId = 'user_' . bin2hex(random_bytes(12));
             $usernameBase = ($email !== null && $email !== '') ? $email : ($providerId . '_' . $subject);
+            $dupStmt = $pdo->prepare('SELECT id FROM users WHERE username = :username LIMIT 1');
+            $dupStmt->execute([':username' => $usernameBase]);
+            if ($dupStmt->fetch()) {
+                $usernameBase = $usernameBase . '_' . substr(hash('sha256', $providerId . ':' . $subject), 0, 8);
+            }
+
             $insertStmt = $pdo->prepare(
                 'INSERT INTO users (id, username, email, display_name, oidc_provider, oidc_subject) '
                 . 'VALUES (:id, :username, :email, :display_name, :provider, :subject)'
@@ -507,9 +515,8 @@ function handleOidcRequest(
                 ':subject' => $subject,
             ]);
             ensureMemberRoleAssigned($pdo, $userId);
+            autoLinkMembersForOidcUser($pdo, $userId, $email, $emailVerified);
         }
-
-        autoLinkMembersForOidcUser($pdo, $userId, $email, $emailVerified);
 
         $ttl = (int)($config['session_ttl_seconds'] ?? 2592000);
         $token = issueSessionToken($pdo, $userId, $ttl);

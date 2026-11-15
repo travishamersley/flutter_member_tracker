@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:membership_tracker/services/auth_service.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 enum MemberMediaKind { signature, photo }
 
@@ -18,11 +19,14 @@ class MediaException implements Exception {
 }
 
 class MediaService {
+  static const String pendingUploadsPrefsKey = 'pending_media_uploads_v1';
+
   final AuthService authService;
   final http.Client _client;
   final Future<Directory> Function() _directoryProvider;
   final Map<String, Uint8List> _memoryCache = {};
   final Set<String> _pendingUploads = {};
+  bool _pendingUploadsLoaded = false;
 
   MediaService({
     required this.authService,
@@ -42,6 +46,42 @@ class MediaService {
 
   String _cacheKey(String memberId, MemberMediaKind kind) =>
       '$memberId:${kind.name}';
+
+  Future<void> _ensurePendingUploadsLoaded() async {
+    if (_pendingUploadsLoaded) return;
+    _pendingUploadsLoaded = true;
+    if (authService.isWeb) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList(pendingUploadsPrefsKey) ?? const [];
+      _pendingUploads.addAll(saved);
+    } catch (_) {}
+  }
+
+  Future<void> _persistPendingUploads() async {
+    if (authService.isWeb) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(
+        pendingUploadsPrefsKey,
+        _pendingUploads.toList()..sort(),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _markPendingUpload(String key) async {
+    await _ensurePendingUploadsLoaded();
+    if (_pendingUploads.add(key)) {
+      await _persistPendingUploads();
+    }
+  }
+
+  Future<void> _clearPendingUpload(String key) async {
+    await _ensurePendingUploadsLoaded();
+    if (_pendingUploads.remove(key)) {
+      await _persistPendingUploads();
+    }
+  }
 
   bool get _canAccessRemote =>
       authService.hasServerUrl &&
@@ -104,16 +144,16 @@ class MediaService {
     if (_canAccessRemote) {
       try {
         await uploadMemberMedia(memberId: memberId, kind: kind, bytes: bytes);
-        _pendingUploads.remove(_cacheKey(memberId, kind));
+        await _clearPendingUpload(_cacheKey(memberId, kind));
       } catch (e) {
         if (authService.isWeb) {
           rethrow;
         }
-        _pendingUploads.add(_cacheKey(memberId, kind));
+        await _markPendingUpload(_cacheKey(memberId, kind));
         debugPrint('Deferred media upload for $memberId/${kind.name}: $e');
       }
     } else if (!authService.isWeb && !authService.isStandaloneMode) {
-      _pendingUploads.add(_cacheKey(memberId, kind));
+      await _markPendingUpload(_cacheKey(memberId, kind));
     }
 
     return resolvedPath;
@@ -211,7 +251,9 @@ class MediaService {
   }
 
   Future<void> flushPendingUploads() async {
-    if (!_canAccessRemote || _pendingUploads.isEmpty) return;
+    if (!_canAccessRemote) return;
+    await _ensurePendingUploadsLoaded();
+    if (_pendingUploads.isEmpty) return;
     for (final key in _pendingUploads.toList()) {
       final sep = key.lastIndexOf(':');
       if (sep <= 0) continue;
@@ -224,7 +266,7 @@ class MediaService {
       if (bytes != null) {
         try {
           await uploadMemberMedia(memberId: memberId, kind: kind, bytes: bytes);
-          _pendingUploads.remove(key);
+          await _clearPendingUpload(key);
         } catch (_) {}
       }
     }

@@ -12,6 +12,8 @@ class UserAccountsScreen extends StatefulWidget {
 }
 
 class _UserAccountsScreenState extends State<UserAccountsScreen> {
+  final TextEditingController _searchController = TextEditingController();
+  String _searchQuery = '';
   bool _isLoading = true;
   String? _errorMessage;
   List<UserAccount> _users = [];
@@ -21,6 +23,12 @@ class _UserAccountsScreenState extends State<UserAccountsScreen> {
   void initState() {
     super.initState();
     _loadUsers();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadUsers() async {
@@ -112,6 +120,49 @@ class _UserAccountsScreenState extends State<UserAccountsScreen> {
                     const Text(
                       'Linked Club Members',
                       style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    Builder(
+                      builder: (context) {
+                        final familyGroups = allMembers
+                            .map((m) => m.familyGroupId?.trim() ?? '')
+                            .where((fg) => fg.isNotEmpty)
+                            .toSet()
+                            .toList()
+                          ..sort();
+                        if (familyGroups.isEmpty) {
+                          return const SizedBox.shrink();
+                        }
+                        return Padding(
+                          padding: const EdgeInsets.only(top: 6, bottom: 6),
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: familyGroups
+                                .map(
+                                  (fg) => ActionChip(
+                                    key: Key('link_family_group_$fg'),
+                                    avatar: const Icon(
+                                      Icons.group_add,
+                                      size: 16,
+                                    ),
+                                    label: Text('Link Family Group: $fg'),
+                                    onPressed: isSaving
+                                        ? null
+                                        : () {
+                                            setDialogState(() {
+                                              for (final m in allMembers) {
+                                                if (m.familyGroupId == fg) {
+                                                  selectedMembers.add(m.id);
+                                                }
+                                              }
+                                            });
+                                          },
+                                  ),
+                                )
+                                .toList(),
+                          ),
+                        );
+                      },
                     ),
                     if (allMembers.isEmpty)
                       const Padding(
@@ -234,57 +285,97 @@ class _UserAccountsScreenState extends State<UserAccountsScreen> {
                 ),
               ),
             )
-          : ListView.builder(
-              padding: const EdgeInsets.all(16),
-              itemCount: _users.length,
-              itemBuilder: (context, index) {
-                final user = _users[index];
-                final linkedNames = user.linkedMemberIds
-                    .map(_memberName)
-                    .join(', ');
-                return Card(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  child: ListTile(
-                    title: Text(
-                      user.displayName.isNotEmpty
-                          ? user.displayName
-                          : user.username,
-                      style: const TextStyle(fontWeight: FontWeight.bold),
+          : Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                  child: TextField(
+                    key: const Key('user_accounts_search_field'),
+                    controller: _searchController,
+                    decoration: const InputDecoration(
+                      labelText: 'Search User Accounts',
+                      hintText: 'Filter by name, username, or email',
+                      prefixIcon: Icon(Icons.search),
+                      border: OutlineInputBorder(),
+                      isDense: true,
                     ),
-                    subtitle: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (user.email != null && user.email!.isNotEmpty)
-                          Text(user.email!),
-                        const SizedBox(height: 4),
-                        Wrap(
-                          spacing: 6,
-                          children: user.roles
-                              .map((r) => Chip(label: Text(r.name)))
-                              .toList(),
-                        ),
-                        if (linkedNames.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Text('Linked Members: $linkedNames'),
-                          )
-                        else
-                          const Padding(
-                            padding: EdgeInsets.only(top: 4),
-                            child: Text('Linked Members: None'),
-                          ),
-                      ],
-                    ),
-                    trailing: IconButton(
-                      key: Key('edit_user_${user.id}'),
-                      tooltip: 'Edit Access',
-                      icon: const Icon(Icons.manage_accounts),
-                      onPressed: () => _showEditDialog(user),
-                    ),
-                    onTap: () => _showEditDialog(user),
+                    onChanged: (value) {
+                      setState(() => _searchQuery = value.trim().toLowerCase());
+                    },
                   ),
-                );
-              },
+                ),
+                Expanded(
+                  child: Builder(
+                    builder: (context) {
+                      final filteredUsers = _searchQuery.isEmpty
+                          ? _users
+                          : _users.where((u) {
+                              final haystack =
+                                  '${u.displayName} ${u.username} ${u.email ?? ''}'
+                                      .toLowerCase();
+                              return haystack.contains(_searchQuery);
+                            }).toList();
+                      return ListView.builder(
+                        padding: const EdgeInsets.all(16),
+                        itemCount: filteredUsers.length,
+                        itemBuilder: (context, index) {
+                          final user = filteredUsers[index];
+                          final linkedNames = user.linkedMemberIds
+                              .map(_memberName)
+                              .join(', ');
+                          return Card(
+                            margin: const EdgeInsets.only(bottom: 12),
+                            child: ListTile(
+                              title: Text(
+                                user.displayName.isNotEmpty
+                                    ? user.displayName
+                                    : user.username,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              subtitle: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  if (user.email != null &&
+                                      user.email!.isNotEmpty)
+                                    Text(user.email!),
+                                  const SizedBox(height: 4),
+                                  Wrap(
+                                    spacing: 6,
+                                    children: user.roles
+                                        .map((r) => Chip(label: Text(r.name)))
+                                        .toList(),
+                                  ),
+                                  if (linkedNames.isNotEmpty)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 4),
+                                      child: Text(
+                                        'Linked Members: $linkedNames',
+                                      ),
+                                    )
+                                  else
+                                    const Padding(
+                                      padding: EdgeInsets.only(top: 4),
+                                      child: Text('Linked Members: None'),
+                                    ),
+                                ],
+                              ),
+                              trailing: IconButton(
+                                key: Key('edit_user_${user.id}'),
+                                tooltip: 'Edit Access',
+                                icon: const Icon(Icons.manage_accounts),
+                                onPressed: () => _showEditDialog(user),
+                              ),
+                              onTap: () => _showEditDialog(user),
+                            ),
+                          );
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ],
             ),
     );
   }

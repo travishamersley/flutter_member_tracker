@@ -39,17 +39,6 @@ CREATE TABLE IF NOT EXISTS user_sessions (
     CONSTRAINT fk_user_sessions_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE TABLE IF NOT EXISTS user_member_access (
-    user_id VARCHAR(64) NOT NULL,
-    member_id VARCHAR(64) NOT NULL,
-    granted_by VARCHAR(64) DEFAULT NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (user_id, member_id),
-    KEY idx_user_member_access_member (member_id),
-    CONSTRAINT fk_uma_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
-    CONSTRAINT fk_uma_member FOREIGN KEY (member_id) REFERENCES members (id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
 -- Normalized Club Snapshot Tables
 
 CREATE TABLE IF NOT EXISTS members (
@@ -79,6 +68,17 @@ CREATE TABLE IF NOT EXISTS members (
     KEY idx_members_family_group (family_group_id),
     KEY idx_members_updated_at (updated_at),
     KEY idx_members_deleted_at (deleted_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS user_member_access (
+    user_id VARCHAR(64) NOT NULL,
+    member_id VARCHAR(64) NOT NULL,
+    granted_by VARCHAR(64) DEFAULT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, member_id),
+    KEY idx_user_member_access_member (member_id),
+    CONSTRAINT fk_uma_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+    CONSTRAINT fk_uma_member FOREIGN KEY (member_id) REFERENCES members (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS class_sessions (

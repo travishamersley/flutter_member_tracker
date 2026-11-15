@@ -229,12 +229,25 @@ class ClubController extends ChangeNotifier {
 
   Future<void> _saveLocal() async {
     try {
-      await _repository.saveSnapshot(_buildSnapshot());
-      if (authService.isWeb && canSyncRemotely) {
+      final snapshot = _buildSnapshot();
+      final repo = _repository;
+      if (authService.isWeb &&
+          canSyncRemotely &&
+          repo is SyncingClubRepository) {
+        final authoritative = await repo.remoteRepository.pushAndPullSnapshot(
+          snapshot,
+        );
+        _applySnapshot(authoritative);
         lastSyncedAt = DateTime.now();
         syncError = null;
-      } else if (canSyncRemotely && !authService.isWeb) {
-        Future<void>.microtask(syncWithServer);
+      } else {
+        await repo.saveSnapshot(snapshot);
+        if (authService.isWeb && canSyncRemotely) {
+          lastSyncedAt = DateTime.now();
+          syncError = null;
+        } else if (canSyncRemotely && !authService.isWeb) {
+          Future<void>.microtask(syncWithServer);
+        }
       }
     } catch (e) {
       syncError = e.toString();

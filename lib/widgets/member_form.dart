@@ -11,6 +11,7 @@ class MemberForm extends StatefulWidget {
   final ClubController controller;
   final Function(Member) onSubmit;
   final bool showDisciplinarySection;
+  final bool allowIdentityEdit;
 
   const MemberForm({
     super.key,
@@ -18,6 +19,7 @@ class MemberForm extends StatefulWidget {
     required this.controller,
     required this.onSubmit,
     this.showDisciplinarySection = true,
+    this.allowIdentityEdit = true,
   });
 
   @override
@@ -182,6 +184,7 @@ class _MemberFormState extends State<MemberForm> {
                     _firstNameController,
                     "First Name",
                     required: true,
+                    enabled: widget.allowIdentityEdit || widget.existingMember == null,
                   ),
                 ),
                 const SizedBox(width: 16),
@@ -190,6 +193,7 @@ class _MemberFormState extends State<MemberForm> {
                     _lastNameController,
                     "Surname",
                     required: false,
+                    enabled: widget.allowIdentityEdit || widget.existingMember == null,
                   ),
                 ),
               ],
@@ -206,12 +210,15 @@ class _MemberFormState extends State<MemberForm> {
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8.0),
               child: InkWell(
-                onTap: _pickDate,
+                onTap: (widget.allowIdentityEdit || widget.existingMember == null)
+                    ? _pickDate
+                    : null,
                 child: InputDecorator(
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: "Date of Birth *",
-                    border: OutlineInputBorder(),
-                    suffixIcon: Icon(Icons.calendar_today),
+                    border: const OutlineInputBorder(),
+                    suffixIcon: const Icon(Icons.calendar_today),
+                    enabled: widget.allowIdentityEdit || widget.existingMember == null,
                   ),
                   child: Text(
                     _selectedDob != null
@@ -359,6 +366,7 @@ class _MemberFormState extends State<MemberForm> {
               _heardAboutController,
               "Where did you hear about Yoseikan Budo?",
               required: false,
+              enabled: widget.allowIdentityEdit || widget.existingMember == null,
             ), // "where did you hear..."
 
             const SizedBox(height: 16),
@@ -529,11 +537,13 @@ class _MemberFormState extends State<MemberForm> {
     String label, {
     bool required = false,
     bool email = false,
+    bool enabled = true,
   }) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 8.0),
       child: TextFormField(
         controller: controller,
+        enabled: enabled,
         decoration: InputDecoration(
           labelText: label + (required ? " *" : ""),
           border: const OutlineInputBorder(),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:membership_tracker/services/auth_service.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -30,6 +31,7 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _isSubmitting = false;
   String? _errorMessage;
   List<OidcProviderInfo> _oidcProviders = [];
+  Timer? _oidcDebounceTimer;
 
   @override
   void initState() {
@@ -38,9 +40,18 @@ class _LoginScreenState extends State<LoginScreen> {
         ? widget.authService.serverUrl
         : (widget.authService.isWeb ? '/api' : '');
     _serverUrlController = TextEditingController(text: initialUrl);
+    _serverUrlController.addListener(_onServerUrlChanged);
     if (initialUrl.isNotEmpty) {
       _loadOidcProviders();
     }
+  }
+
+  void _onServerUrlChanged() {
+    _oidcDebounceTimer?.cancel();
+    _oidcDebounceTimer = Timer(
+      const Duration(milliseconds: 300),
+      _loadOidcProviders,
+    );
   }
 
   Future<void> _loadOidcProviders() async {
@@ -61,6 +72,8 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   void dispose() {
+    _oidcDebounceTimer?.cancel();
+    _serverUrlController.removeListener(_onServerUrlChanged);
     _serverUrlController.dispose();
     _usernameController.dispose();
     _passwordController.dispose();
@@ -251,14 +264,21 @@ class _LoginScreenState extends State<LoginScreen> {
                 TextField(
                   key: const Key('login_server_url_field'),
                   controller: _serverUrlController,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'Server URL',
                     hintText: 'https://your-club.example.com/api',
-                    prefixIcon: Icon(Icons.cloud_outlined),
-                    border: OutlineInputBorder(),
+                    prefixIcon: const Icon(Icons.cloud_outlined),
+                    suffixIcon: IconButton(
+                      key: const Key('login_refresh_providers_button'),
+                      tooltip: 'Load SSO providers',
+                      icon: const Icon(Icons.refresh),
+                      onPressed: _loadOidcProviders,
+                    ),
+                    border: const OutlineInputBorder(),
                     isDense: true,
                   ),
                   keyboardType: TextInputType.url,
+                  onSubmitted: (_) => _loadOidcProviders(),
                 ),
                 const SizedBox(height: 12),
                 TextField(

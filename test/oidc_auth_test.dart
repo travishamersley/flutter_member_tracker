@@ -151,5 +151,45 @@ void main() {
       expect(signedInCalled, isTrue);
       expect(auth.bearerToken, 'oidc_btn_tok');
     });
+
+    testWidgets('dynamically loads OIDC provider buttons when Server URL is entered on fresh login', (tester) async {
+      final client = MockClient((request) async {
+        if (request.url.toString().startsWith('https://fresh.dojo.test/api/oidc.php') &&
+            request.url.queryParameters['action'] == 'providers') {
+          return http.Response(
+            jsonEncode({
+              'providers': [
+                {'id': 'google', 'label': 'Google'},
+                {'id': 'facebook', 'label': 'Facebook'},
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response('Not found', 404);
+      });
+
+      final auth = AuthService(httpClient: client, isWeb: false);
+      await auth.init();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LoginScreen(authService: auth),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('login_oidc_button_google')), findsNothing);
+
+      await tester.enterText(
+        find.byKey(const Key('login_server_url_field')),
+        'https://fresh.dojo.test/api',
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('login_oidc_button_google')), findsOneWidget);
+      expect(find.byKey(const Key('login_oidc_button_facebook')), findsOneWidget);
+    });
   });
 }

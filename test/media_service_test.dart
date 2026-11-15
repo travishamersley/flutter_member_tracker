@@ -281,5 +281,64 @@ void main() {
 
       expect(find.byType(Image), findsOneWidget);
     });
+
+    test('persists deferred offline media uploads across MediaService restarts and flushes on reconnect', () async {
+      final tempDir = await Directory.systemTemp.createTemp('media_svc_queue_');
+      addTearDown(() => tempDir.delete(recursive: true));
+
+      final uploadedKeys = <String>[];
+      final offlineAuth = AuthService(
+        httpClient: MockClient((_) async => http.Response('offline', 503)),
+        isWeb: false,
+      );
+      await offlineAuth.init();
+      await offlineAuth.setServerUrl('https://dojo.example.com/api');
+
+      final offlineMedia = MediaService(
+        authService: offlineAuth,
+        client: MockClient((_) async => http.Response('offline', 503)),
+        directoryProvider: () async => tempDir,
+      );
+      await offlineMedia.saveMemberMedia(
+        memberId: 'mem_q1',
+        kind: MemberMediaKind.signature,
+        bytes: pngSample,
+      );
+
+      final onlineClient = MockClient((request) async {
+        if (request.url.path.endsWith('/api/auth.php')) {
+          return http.Response(
+            jsonEncode({
+              'token': 'tok_reconnect',
+              'user': {
+                'id': 'u1',
+                'username': 'admin',
+                'email': 'a@b.c',
+                'displayName': 'Admin',
+                'roles': ['Admin'],
+              },
+            }),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/api/media.php') && request.method == 'POST') {
+          uploadedKeys.add(
+            '${request.url.queryParameters['member_id']}:${request.url.queryParameters['kind']}',
+          );
+          return http.Response(jsonEncode({'ok': true}), 200);
+        }
+        return http.Response('Not found', 404);
+      });
+
+      final onlineAuth = await signedInAuth(onlineClient, isWeb: false);
+      final restartedMedia = MediaService(
+        authService: onlineAuth,
+        client: onlineClient,
+        directoryProvider: () async => tempDir,
+      );
+      await restartedMedia.flushPendingUploads();
+
+      expect(uploadedKeys, ['mem_q1:signature']);
+    });
   });
 }

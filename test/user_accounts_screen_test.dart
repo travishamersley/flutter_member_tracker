@@ -20,7 +20,12 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
-  Member makeMember(String id, String firstName, String lastName) {
+  Member makeMember(
+    String id,
+    String firstName,
+    String lastName, {
+    String? familyGroupId,
+  }) {
     return Member(
       id: id,
       firstName: firstName,
@@ -34,6 +39,7 @@ void main() {
       medicalHistory: MedicalHistory(),
       hasBeenSuspended: false,
       heardAbout: 'Web',
+      familyGroupId: familyGroupId,
     );
   }
 
@@ -107,8 +113,8 @@ void main() {
         repository: InMemoryClubRepository(
           ClubSnapshot(
             members: [
-              makeMember('m1', 'Alice', 'Lee'),
-              makeMember('m2', 'Bob', 'Lee'),
+              makeMember('m1', 'Alice', 'Lee', familyGroupId: 'fam_lee'),
+              makeMember('m2', 'Bob', 'Lee', familyGroupId: 'fam_lee'),
             ],
           ),
         ),
@@ -127,12 +133,27 @@ void main() {
       expect(find.text('Parent User'), findsOneWidget);
       expect(find.textContaining('Alice Lee'), findsOneWidget);
 
-      // Edit Parent User to also grant Admin role and link Bob Lee
+      // Verify search filters user accounts list
+      await tester.enterText(
+        find.byKey(const Key('user_accounts_search_field')),
+        'parent',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Default Admin'), findsNothing);
+      expect(find.text('Parent User'), findsOneWidget);
+
+      await tester.enterText(
+        find.byKey(const Key('user_accounts_search_field')),
+        '',
+      );
+      await tester.pumpAndSettle();
+
+      // Edit Parent User to also grant Admin role and link entire Family Group
       await tester.tap(find.byKey(const Key('edit_user_user_oidc_1')));
       await tester.pumpAndSettle();
 
       await tester.tap(find.byKey(const Key('role_checkbox_Admin')));
-      await tester.tap(find.byKey(const Key('member_checkbox_m2')));
+      await tester.tap(find.byKey(const Key('link_family_group_fam_lee')));
       await tester.tap(find.byKey(const Key('save_user_access_button')));
       await tester.pumpAndSettle();
 

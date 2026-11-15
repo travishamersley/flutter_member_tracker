@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:local_auth/local_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -184,9 +185,11 @@ class AuthService extends ChangeNotifier {
           stickyAuth: true,
         ),
       );
+    } on MissingPluginException {
+      return true;
     } catch (e) {
       debugPrint('Auth Error: $e');
-      return true;
+      return false;
     }
   }
 
@@ -572,16 +575,10 @@ class AuthService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<UserDirectoryResult> fetchUserDirectory() async {
-    final token = _bearerToken;
-    if (!hasServerUrl || token == null || token.isEmpty) {
-      throw const AuthException('Admin server session required.');
-    }
-    final uri = buildEndpointUri('users.php');
-    final response = await _httpClient.get(
-      uri,
-      headers: {'Authorization': 'Bearer $token'},
-    );
+  Map<String, dynamic> _decodeJsonMapResponse(
+    http.Response response,
+    String fallbackError,
+  ) {
     Map<String, dynamic> decoded = {};
     try {
       final raw = jsonDecode(response.body);
@@ -593,10 +590,27 @@ class AuthService extends ChangeNotifier {
     if (response.statusCode != 200) {
       throw AuthException(
         decoded['error']?.toString() ??
-            'Failed to load user accounts (HTTP ${response.statusCode}).',
+            '$fallbackError (HTTP ${response.statusCode}).',
         statusCode: response.statusCode,
       );
     }
+    return decoded;
+  }
+
+  Future<UserDirectoryResult> fetchUserDirectory() async {
+    final token = _bearerToken;
+    if (!hasServerUrl || token == null || token.isEmpty) {
+      throw const AuthException('Admin server session required.');
+    }
+    final uri = buildEndpointUri('users.php');
+    final response = await _httpClient.get(
+      uri,
+      headers: {'Authorization': 'Bearer $token'},
+    );
+    final decoded = _decodeJsonMapResponse(
+      response,
+      'Failed to load user accounts',
+    );
 
     final users = (decoded['users'] as List? ?? [])
         .whereType<Map>()
@@ -633,18 +647,13 @@ class AuthService extends ChangeNotifier {
       }),
     );
 
-    Map<String, dynamic> decoded = {};
-    try {
-      final raw = jsonDecode(response.body);
-      if (raw is Map) {
-        decoded = Map<String, dynamic>.from(raw);
-      }
-    } catch (_) {}
-
-    if (response.statusCode != 200 || decoded['user'] is! Map) {
+    final decoded = _decodeJsonMapResponse(
+      response,
+      'Failed to update user access',
+    );
+    if (decoded['user'] is! Map) {
       throw AuthException(
-        decoded['error']?.toString() ??
-            'Failed to update user access (HTTP ${response.statusCode}).',
+        'Failed to update user access (HTTP ${response.statusCode}).',
         statusCode: response.statusCode,
       );
     }
