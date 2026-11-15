@@ -5,6 +5,7 @@ import 'package:membership_tracker/models.dart';
 import 'package:membership_tracker/services/auth_service.dart';
 import 'package:membership_tracker/services/club_archive_codec.dart';
 import 'package:membership_tracker/services/club_repository.dart';
+import 'package:membership_tracker/services/media_service.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -19,6 +20,7 @@ typedef SaveLocationHandler = Future<FileSaveLocation?> Function({
 
 class ClubController extends ChangeNotifier {
   late final ClubRepository _repository;
+  late final MediaService mediaService;
   final ClubArchiveCodec _archiveCodec;
   final AuthService authService;
   final Future<Directory> Function() _mediaDirectoryProvider;
@@ -27,6 +29,7 @@ class ClubController extends ChangeNotifier {
 
   ClubController({
     ClubRepository? repository,
+    MediaService? mediaService,
     ClubArchiveCodec? archiveCodec,
     AuthService? authService,
     Future<Directory> Function()? mediaDirectoryProvider,
@@ -53,6 +56,12 @@ class ClubController extends ChangeNotifier {
           remoteRepository: RemoteClubRepository(authService: this.authService),
           authService: this.authService,
           codec: _archiveCodec,
+        );
+    this.mediaService =
+        mediaService ??
+        MediaService(
+          authService: this.authService,
+          directoryProvider: _mediaDirectoryProvider,
         );
   }
 
@@ -201,6 +210,7 @@ class ClubController extends ChangeNotifier {
     try {
       final authoritative = await repo.sync();
       _applySnapshot(authoritative);
+      await mediaService.flushPendingUploads();
       lastSyncedAt = DateTime.now();
       syncError = null;
     } catch (e) {
@@ -507,6 +517,42 @@ class ClubController extends ChangeNotifier {
   Future<void> addMemberObj(Member member) async {
     members.add(member);
     await _saveLocal();
+  }
+
+  Future<Member> saveConsentMediaForMember({
+    required Member member,
+    Uint8List? signatureBytes,
+    Uint8List? photoBytes,
+    String? signaturePathHint,
+    String? photoPathHint,
+  }) async {
+    String? resolvedSig = signaturePathHint ?? member.consentSignaturePath;
+    String? resolvedPhoto = photoPathHint ?? member.consentPhotoPath;
+
+    if (signatureBytes != null) {
+      resolvedSig = await mediaService.saveMemberMedia(
+        memberId: member.id,
+        kind: MemberMediaKind.signature,
+        bytes: signatureBytes,
+        existingLocalPath: signaturePathHint,
+      );
+    }
+    if (photoBytes != null) {
+      resolvedPhoto = await mediaService.saveMemberMedia(
+        memberId: member.id,
+        kind: MemberMediaKind.photo,
+        bytes: photoBytes,
+        existingLocalPath: photoPathHint,
+      );
+    }
+
+    final updated = member.copyWith(
+      consentSignaturePath: resolvedSig,
+      consentPhotoPath: resolvedPhoto,
+      updatedAt: DateTime.now(),
+    );
+    await updateMember(updated);
+    return updated;
   }
 
   Future<void> recordPayment(

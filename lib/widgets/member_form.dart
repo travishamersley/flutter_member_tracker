@@ -1,9 +1,10 @@
-import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:membership_tracker/models.dart';
 import 'package:membership_tracker/controllers/club_controller.dart';
 import 'package:membership_tracker/screens/consent_screen.dart';
+import 'package:membership_tracker/services/media_service.dart';
 
 class MemberForm extends StatefulWidget {
   final Member? existingMember;
@@ -54,6 +55,8 @@ class _MemberFormState extends State<MemberForm> {
   bool _consentSigned = false;
   String? _consentSignaturePath;
   String? _consentPhotoPath;
+  Uint8List? _pendingSignatureBytes;
+  Uint8List? _pendingPhotoBytes;
   DateTime? _consentDate;
 
   bool _isDirty = false;
@@ -430,14 +433,21 @@ class _MemberFormState extends State<MemberForm> {
                         ),
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(8),
-                          child: Image.file(
-                            File(_consentSignaturePath!),
+                          child: SizedBox(
                             height: 90,
                             width: double.infinity,
-                            fit: BoxFit.contain,
-                            errorBuilder: (context, error, stackTrace) => const Padding(
-                              padding: EdgeInsets.all(12.0),
-                              child: Text("Signature file available", style: TextStyle(color: Colors.grey)),
+                            child: MemberMediaImage(
+                              mediaService: widget.controller.mediaService,
+                              memberId: widget.existingMember?.id ?? '',
+                              kind: MemberMediaKind.signature,
+                              localPathHint: _consentSignaturePath,
+                              preloadedBytes: _pendingSignatureBytes,
+                              height: 90,
+                              fit: BoxFit.contain,
+                              fallback: const Padding(
+                                padding: EdgeInsets.all(12.0),
+                                child: Text("Signature file available", style: TextStyle(color: Colors.grey)),
+                              ),
                             ),
                           ),
                         ),
@@ -580,7 +590,7 @@ class _MemberFormState extends State<MemberForm> {
     return age < 18;
   }
 
-  void _submit() {
+  Future<void> _submit() async {
     if (_formKey.currentState!.validate()) {
       final medicalHistory = MedicalHistory(
         backInjury: _backInjury,
@@ -597,7 +607,7 @@ class _MemberFormState extends State<MemberForm> {
             : null,
       );
 
-      final member = widget.existingMember != null
+      final draftMember = widget.existingMember != null
           ? Member(
               id: widget.existingMember!.id,
               firstName: _firstNameController.text,
@@ -642,7 +652,27 @@ class _MemberFormState extends State<MemberForm> {
               consentDocText: widget.controller.consentDocumentText,
             );
 
-      widget.onSubmit(member);
+      final isWeb = widget.controller.authService.isWeb;
+      final member = draftMember.copyWith(
+        consentSignaturePath: _pendingSignatureBytes != null && isWeb
+            ? MediaService.canonicalMediaRef(draftMember.id, MemberMediaKind.signature)
+            : draftMember.consentSignaturePath,
+        consentPhotoPath: _pendingPhotoBytes != null && isWeb
+            ? MediaService.canonicalMediaRef(draftMember.id, MemberMediaKind.photo)
+            : draftMember.consentPhotoPath,
+      );
+
+      await Future.sync(() => widget.onSubmit(member));
+
+      if (_pendingSignatureBytes != null || _pendingPhotoBytes != null) {
+        await widget.controller.saveConsentMediaForMember(
+          member: member,
+          signatureBytes: _pendingSignatureBytes,
+          photoBytes: _pendingPhotoBytes,
+          signaturePathHint: _consentSignaturePath,
+          photoPathHint: _consentPhotoPath,
+        );
+      }
     }
   }
 
@@ -677,6 +707,8 @@ class _MemberFormState extends State<MemberForm> {
         _consentSigned = true;
         _consentSignaturePath = result['signaturePath'];
         _consentPhotoPath = result['photoPath'];
+        _pendingSignatureBytes = result['signatureBytes'] as Uint8List?;
+        _pendingPhotoBytes = result['photoBytes'] as Uint8List?;
         _consentDate = result['date'];
       });
       _markDirty();

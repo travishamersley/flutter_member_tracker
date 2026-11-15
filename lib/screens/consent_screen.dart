@@ -1,18 +1,24 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
 import 'package:signature/signature.dart';
 import 'package:path_provider/path_provider.dart';
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 import 'package:camera_linux/camera_linux.dart';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
 class ConsentScreen extends StatefulWidget {
   final String documentText;
   final String signeeName;
+  final bool enableCamera;
 
-  const ConsentScreen({super.key, required this.documentText, required this.signeeName});
+  const ConsentScreen({
+    super.key,
+    required this.documentText,
+    required this.signeeName,
+    this.enableCamera = true,
+  });
 
   @override
   State<ConsentScreen> createState() => _ConsentScreenState();
@@ -54,6 +60,9 @@ class _ConsentScreenState extends State<ConsentScreen> {
   }
 
   Future<void> _initCamera() async {
+    if (kIsWeb || !widget.enableCamera) {
+      return;
+    }
     try {
       if (Platform.isLinux) {
         _linuxCamera = CameraLinux();
@@ -113,34 +122,50 @@ class _ConsentScreenState extends State<ConsentScreen> {
     setState(() => _isSaving = true);
 
     try {
-      final tempDir = await getApplicationDocumentsDirectory();
       final timestamp = DateTime.now().millisecondsSinceEpoch;
-
-      // 1. Take photo
+      Uint8List? photoBytes;
       String? photoPath;
-      if (Platform.isLinux && _linuxCamera != null) {
-        final base64Image = await _linuxCamera!.captureImage();
-        if (base64Image.isNotEmpty) {
+
+      if (!kIsWeb && widget.enableCamera) {
+        final tempDir = await getApplicationDocumentsDirectory();
+        if (Platform.isLinux && _linuxCamera != null) {
+          final base64Image = await _linuxCamera!.captureImage();
+          if (base64Image.isNotEmpty) {
+            photoBytes = base64Decode(base64Image);
+            final savedPhoto = File('${tempDir.path}/photo_$timestamp.jpg');
+            await savedPhoto.writeAsBytes(photoBytes);
+            photoPath = savedPhoto.path;
+          }
+        } else if (_cameraController != null && _cameraController!.value.isInitialized) {
+          final xFile = await _cameraController!.takePicture();
+          final sourceFile = File(xFile.path);
+          photoBytes = await sourceFile.readAsBytes();
           final savedPhoto = File('${tempDir.path}/photo_$timestamp.jpg');
-          await savedPhoto.writeAsBytes(base64Decode(base64Image));
+          await savedPhoto.writeAsBytes(photoBytes);
           photoPath = savedPhoto.path;
         }
-      } else if (_cameraController != null && _cameraController!.value.isInitialized) {
-        final xFile = await _cameraController!.takePicture();
-        final savedPhoto = File('${tempDir.path}/photo_$timestamp.jpg');
-        await File(xFile.path).copy(savedPhoto.path);
-        photoPath = savedPhoto.path;
       }
 
       // 2. Save signature
       final sigBytes = await _signatureController.toPngBytes();
-      final savedSig = File('${tempDir.path}/sig_$timestamp.png');
-      await savedSig.writeAsBytes(sigBytes!);
+      if (sigBytes == null || sigBytes.isEmpty) {
+        throw StateError('Failed to capture signature image.');
+      }
+
+      String signaturePath = 'media://pending/signature';
+      if (!kIsWeb) {
+        final tempDir = await getApplicationDocumentsDirectory();
+        final savedSig = File('${tempDir.path}/sig_$timestamp.png');
+        await savedSig.writeAsBytes(sigBytes);
+        signaturePath = savedSig.path;
+      }
 
       if (mounted) {
         Navigator.pop(context, {
-          "signaturePath": savedSig.path,
+          "signaturePath": signaturePath,
           "photoPath": photoPath,
+          "signatureBytes": sigBytes,
+          "photoBytes": photoBytes,
           "date": DateTime.now(),
           "docText": widget.documentText,
         });
@@ -198,7 +223,7 @@ class _ConsentScreenState extends State<ConsentScreen> {
                           ),
                         ],
                       ),
-                      if (!Platform.isLinux && _cameraController != null && _cameraController!.value.isInitialized)
+                      if (!kIsWeb && !Platform.isLinux && _cameraController != null && _cameraController!.value.isInitialized)
                         Row(
                           children: [
                             const Text("Capturing face... ", style: TextStyle(fontSize: 10, color: Colors.grey)),
@@ -212,7 +237,7 @@ class _ConsentScreenState extends State<ConsentScreen> {
                             ),
                           ],
                         )
-                      else if (Platform.isLinux && _linuxCamera != null)
+                      else if (!kIsWeb && Platform.isLinux && _linuxCamera != null)
                         Row(
                           children: [
                             const Text("Capturing face... ", style: TextStyle(fontSize: 10, color: Colors.grey)),

@@ -164,6 +164,21 @@ CREATE TABLE IF NOT EXISTS club_settings (
     deleted_at DATETIME(6) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS member_media (
+    id VARCHAR(64) NOT NULL PRIMARY KEY,
+    member_id VARCHAR(64) NOT NULL,
+    kind VARCHAR(32) NOT NULL,
+    mime_type VARCHAR(128) NOT NULL DEFAULT 'application/octet-stream',
+    data LONGBLOB NOT NULL,
+    byte_size INT UNSIGNED NOT NULL DEFAULT 0,
+    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    deleted_at DATETIME(6) DEFAULT NULL,
+    UNIQUE KEY uq_member_media_member_kind (member_id, kind),
+    KEY idx_member_media_member (member_id),
+    KEY idx_member_media_updated_at (updated_at),
+    CONSTRAINT fk_member_media_member FOREIGN KEY (member_id) REFERENCES members (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Seed core Roles: Admin and Member
 INSERT INTO roles (id, name, description) VALUES
     ('role_admin', 'Admin', 'Full club administration, attendance, grading, and financial access'),
