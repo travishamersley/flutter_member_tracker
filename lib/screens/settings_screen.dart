@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:membership_tracker/controllers/club_controller.dart';
 import 'package:membership_tracker/models.dart';
 import 'package:membership_tracker/screens/login_screen.dart';
+import 'package:membership_tracker/screens/user_accounts_screen.dart';
 import 'dart:convert';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
 
@@ -288,6 +289,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
               icon: const Icon(Icons.cloud_outlined),
               label: const Text('Configure Server / Sign In'),
             ),
+            if (user != null &&
+                user.isAdmin &&
+                authService.hasServerUrl &&
+                !authService.isStandaloneMode)
+              OutlinedButton.icon(
+                key: const Key('settings_manage_users_button'),
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          UserAccountsScreen(controller: widget.controller),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.manage_accounts),
+                label: const Text('Manage User Accounts & Access'),
+              ),
             if (user != null)
               OutlinedButton.icon(
                 key: const Key('settings_logout_button'),

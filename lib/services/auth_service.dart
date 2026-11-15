@@ -571,4 +571,105 @@ class AuthService extends ChangeNotifier {
     } catch (_) {}
     notifyListeners();
   }
+
+  Future<UserDirectoryResult> fetchUserDirectory() async {
+    final token = _bearerToken;
+    if (!hasServerUrl || token == null || token.isEmpty) {
+      throw const AuthException('Admin server session required.');
+    }
+    final uri = buildEndpointUri('users.php');
+    final response = await _httpClient.get(
+      uri,
+      headers: {'Authorization': 'Bearer $token'},
+    );
+    Map<String, dynamic> decoded = {};
+    try {
+      final raw = jsonDecode(response.body);
+      if (raw is Map) {
+        decoded = Map<String, dynamic>.from(raw);
+      }
+    } catch (_) {}
+
+    if (response.statusCode != 200) {
+      throw AuthException(
+        decoded['error']?.toString() ??
+            'Failed to load user accounts (HTTP ${response.statusCode}).',
+        statusCode: response.statusCode,
+      );
+    }
+
+    final users = (decoded['users'] as List? ?? [])
+        .whereType<Map>()
+        .map((u) => UserAccount.fromJson(Map<String, dynamic>.from(u)))
+        .toList();
+    final roles = (decoded['roles'] as List? ?? ['Admin', 'Member'])
+        .map((r) => Role.fromJson(r))
+        .where((r) => r.name.isNotEmpty)
+        .toList();
+
+    return UserDirectoryResult(users: users, availableRoles: roles);
+  }
+
+  Future<UserAccount> updateUserAccess({
+    required String userId,
+    required List<String> roles,
+    required List<String> linkedMemberIds,
+  }) async {
+    final token = _bearerToken;
+    if (!hasServerUrl || token == null || token.isEmpty) {
+      throw const AuthException('Admin server session required.');
+    }
+    final uri = buildEndpointUri('users.php');
+    final response = await _httpClient.post(
+      uri,
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode({
+        'userId': userId,
+        'roles': roles,
+        'linkedMemberIds': linkedMemberIds,
+      }),
+    );
+
+    Map<String, dynamic> decoded = {};
+    try {
+      final raw = jsonDecode(response.body);
+      if (raw is Map) {
+        decoded = Map<String, dynamic>.from(raw);
+      }
+    } catch (_) {}
+
+    if (response.statusCode != 200 || decoded['user'] is! Map) {
+      throw AuthException(
+        decoded['error']?.toString() ??
+            'Failed to update user access (HTTP ${response.statusCode}).',
+        statusCode: response.statusCode,
+      );
+    }
+
+    final updated = UserAccount.fromJson(
+      Map<String, dynamic>.from(decoded['user'] as Map),
+    );
+    if (_currentUser?.id == updated.id) {
+      _currentUser = updated;
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(cachedUserPrefsKey, jsonEncode(updated.toJson()));
+      } catch (_) {}
+      notifyListeners();
+    }
+    return updated;
+  }
+}
+
+class UserDirectoryResult {
+  final List<UserAccount> users;
+  final List<Role> availableRoles;
+
+  const UserDirectoryResult({
+    required this.users,
+    required this.availableRoles,
+  });
 }
