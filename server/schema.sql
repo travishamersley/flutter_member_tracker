@@ -39,6 +39,15 @@ CREATE TABLE IF NOT EXISTS user_sessions (
     CONSTRAINT fk_user_sessions_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS oidc_tickets (
+    ticket VARCHAR(128) NOT NULL PRIMARY KEY,
+    user_id VARCHAR(64) NOT NULL,
+    expires_at DATETIME NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_oidc_tickets_expires (expires_at),
+    CONSTRAINT fk_oidc_tickets_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Normalized Club Snapshot Tables
 
 CREATE TABLE IF NOT EXISTS members (

@@ -194,11 +194,17 @@ function verifyRs256Jwt(
     return $claims;
 }
 
-function buildSignedOidcState(array $config, string $providerId): string
-{
+function buildSignedOidcState(
+    array $config,
+    string $providerId,
+    string $redirectUri = '',
+    string $returnTo = ''
+): string {
     $secret = (string)($config['oidc_state_secret'] ?? 'dojo_oidc_default_secret');
     $payload = base64UrlEncode(json_encode([
         'provider' => $providerId,
+        'redirect_uri' => $redirectUri,
+        'return_to' => $returnTo,
         'nonce' => bin2hex(random_bytes(12)),
         'iat' => time(),
     ]));
@@ -206,23 +212,152 @@ function buildSignedOidcState(array $config, string $providerId): string
     return $payload . '.' . $sig;
 }
 
-function verifySignedOidcState(array $config, string $state, string $providerId): bool
-{
+function decodeSignedOidcState(
+    array $config,
+    string $state,
+    ?string $expectedProvider = null
+): ?array {
     $parts = explode('.', $state);
     if (count($parts) !== 2) {
-        return false;
+        return null;
     }
     [$payload, $sig] = $parts;
     $secret = (string)($config['oidc_state_secret'] ?? 'dojo_oidc_default_secret');
     $expectedSig = base64UrlEncode(hash_hmac('sha256', $payload, $secret, true));
     if (!hash_equals($expectedSig, $sig)) {
-        return false;
+        return null;
     }
     $decoded = json_decode(base64UrlDecode($payload), true);
-    if (!is_array($decoded) || ($decoded['provider'] ?? '') !== $providerId) {
-        return false;
+    if (!is_array($decoded)) {
+        return null;
     }
-    return ((time() - (int)($decoded['iat'] ?? 0)) <= 900);
+    if ($expectedProvider !== null && ($decoded['provider'] ?? '') !== $expectedProvider) {
+        return null;
+    }
+    if ((time() - (int)($decoded['iat'] ?? 0)) > 900) {
+        return null;
+    }
+    return $decoded;
+}
+
+function verifySignedOidcState(array $config, string $state, string $providerId): bool
+{
+    return decodeSignedOidcState($config, $state, $providerId) !== null;
+}
+
+function deriveCurrentOidcEndpointUrl(array $server = []): string
+{
+    $https = (!empty($server['HTTPS']) && $server['HTTPS'] !== 'off')
+        || strtolower((string)($server['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
+    $scheme = $https ? 'https' : 'http';
+    $host = trim((string)($server['HTTP_HOST'] ?? ''));
+    $scriptName = '/' . ltrim((string)($server['SCRIPT_NAME'] ?? 'api/oidc.php'), '/');
+    if ($host !== '') {
+        return $scheme . '://' . $host . $scriptName;
+    }
+    return $scriptName;
+}
+
+function deriveSubfolderReturnUrl(?string $requestedReturnTo, array $server = []): string
+{
+    $https = (!empty($server['HTTPS']) && $server['HTTPS'] !== 'off')
+        || strtolower((string)($server['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
+    $scheme = $https ? 'https' : 'http';
+    $host = trim((string)($server['HTTP_HOST'] ?? ''));
+
+    $scriptName = '/' . ltrim((string)($server['SCRIPT_NAME'] ?? '/api/oidc.php'), '/');
+    $apiDir = str_replace('\\', '/', dirname($scriptName));
+    $appBasePath = str_replace('\\', '/', dirname($apiDir));
+    if ($appBasePath === '/' || $appBasePath === '.' || $appBasePath === '\\') {
+        $appBasePath = '/';
+    } else {
+        $appBasePath = '/' . trim($appBasePath, '/') . '/';
+    }
+
+    $requested = trim((string)($requestedReturnTo ?? ''));
+    if ($requested !== '') {
+        $parsed = parse_url($requested);
+        if (is_array($parsed)) {
+            $reqHost = strtolower((string)($parsed['host'] ?? ''));
+            $reqPort = isset($parsed['port']) ? ':' . (int)$parsed['port'] : '';
+            $reqAuthority = $reqHost . $reqPort;
+            $reqPath = (string)($parsed['path'] ?? '/');
+            $sameHost = $reqHost === '' || ($host !== '' && strcasecmp($reqAuthority, $host) === 0)
+                || ($host !== '' && strcasecmp($reqHost, $host) === 0);
+            if ($sameHost && str_starts_with($reqPath, $appBasePath)) {
+                $reqScheme = strtolower((string)($parsed['scheme'] ?? $scheme));
+                if ($reqHost !== '') {
+                    return $reqScheme . '://' . $reqAuthority . $reqPath;
+                }
+                return $reqPath;
+            }
+        }
+    }
+
+    if ($host !== '') {
+        return $scheme . '://' . $host . $appBasePath;
+    }
+    return $appBasePath;
+}
+
+function ensureOidcTicketsTable(PDO $pdo): void
+{
+    $pdo->exec(
+        'CREATE TABLE IF NOT EXISTS oidc_tickets ('
+        . 'ticket VARCHAR(128) NOT NULL PRIMARY KEY, '
+        . 'user_id VARCHAR(64) NOT NULL, '
+        . 'expires_at DATETIME NOT NULL, '
+        . 'created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, '
+        . 'KEY idx_oidc_tickets_expires (expires_at), '
+        . 'CONSTRAINT fk_oidc_tickets_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE'
+        . ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+    );
+}
+
+function issueOidcTicket(PDO $pdo, string $userId, int $ttlSeconds = 120): string
+{
+    ensureOidcTicketsTable($pdo);
+    $pdo->exec('DELETE FROM oidc_tickets WHERE expires_at <= UTC_TIMESTAMP()');
+
+    $ticket = bin2hex(random_bytes(32));
+    $expiresAt = gmdate('Y-m-d H:i:s', time() + $ttlSeconds);
+    $stmt = $pdo->prepare(
+        'INSERT INTO oidc_tickets (ticket, user_id, expires_at) VALUES (:ticket, :user_id, :expires_at)'
+    );
+    $stmt->execute([
+        ':ticket' => $ticket,
+        ':user_id' => $userId,
+        ':expires_at' => $expiresAt,
+    ]);
+    return $ticket;
+}
+
+function consumeOidcTicket(PDO $pdo, string $ticket): ?string
+{
+    ensureOidcTicketsTable($pdo);
+    $cleanTicket = trim($ticket);
+    if ($cleanTicket === '') {
+        return null;
+    }
+    $pdo->beginTransaction();
+    try {
+        $stmt = $pdo->prepare(
+            'SELECT user_id FROM oidc_tickets WHERE ticket = :ticket AND expires_at > UTC_TIMESTAMP() LIMIT 1'
+        );
+        $stmt->execute([':ticket' => $cleanTicket]);
+        $row = $stmt->fetch();
+
+        $delStmt = $pdo->prepare('DELETE FROM oidc_tickets WHERE ticket = :ticket');
+        $delStmt->execute([':ticket' => $cleanTicket]);
+        $pdo->commit();
+
+        return $row ? (string)$row['user_id'] : null;
+    } catch (Throwable $e) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+        throw $e;
+    }
 }
 
 /**
@@ -307,18 +442,208 @@ function ensureMemberRoleAssigned(PDO $pdo, string $userId): void
     ]);
 }
 
+function buildSignedMockGrant(array $config, string $email, string $displayName, string $subject): string
+{
+    $secret = (string)($config['oidc_state_secret'] ?? 'dojo_oidc_default_secret');
+    $payload = base64UrlEncode(json_encode([
+        'sub' => $subject,
+        'email' => $email,
+        'email_verified' => true,
+        'name' => $displayName,
+        'iat' => time(),
+    ]));
+    $sig = base64UrlEncode(hash_hmac('sha256', $payload, $secret, true));
+    return 'mock:' . $payload . '.' . $sig;
+}
+
+function verifySignedMockGrant(array $config, string $code): array
+{
+    if (!str_starts_with($code, 'mock:')) {
+        throw new RuntimeException('Invalid dev_mock grant code.');
+    }
+    $token = substr($code, 5);
+    $parts = explode('.', $token);
+    if (count($parts) !== 2) {
+        throw new RuntimeException('Malformed dev_mock grant.');
+    }
+    [$payload, $sig] = $parts;
+    $secret = (string)($config['oidc_state_secret'] ?? 'dojo_oidc_default_secret');
+    $expected = base64UrlEncode(hash_hmac('sha256', $payload, $secret, true));
+    if (!hash_equals($expected, $sig)) {
+        throw new RuntimeException('Invalid dev_mock signature.');
+    }
+    $claims = json_decode(base64UrlDecode($payload), true);
+    if (!is_array($claims) || (time() - (int)($claims['iat'] ?? 0)) > 600) {
+        throw new RuntimeException('Expired dev_mock grant.');
+    }
+    return $claims;
+}
+
+function exchangeOidcClaimsFromParams(
+    array $config,
+    array $providerCfg,
+    string $providerId,
+    array $params,
+    callable $httpFn
+): array {
+    $idToken = trim((string)($params['id_token'] ?? ''));
+    $code = trim((string)($params['code'] ?? ''));
+    $redirectUri = trim((string)($params['redirect_uri'] ?? ''));
+    $accessToken = '';
+
+    if (!empty($providerCfg['is_mock']) && !empty($providerCfg['enabled']) && $code !== '') {
+        return verifySignedMockGrant($config, $code);
+    }
+
+    if ($idToken === '' && $code !== '') {
+        $tokenUrl = trim((string)($providerCfg['token_url'] ?? ''));
+        if ($tokenUrl === '') {
+            throw new RuntimeException('Provider token_url is not configured.');
+        }
+        $tokenResp = $httpFn(
+            'POST',
+            $tokenUrl,
+            ['Content-Type' => 'application/x-www-form-urlencoded'],
+            http_build_query([
+                'grant_type' => 'authorization_code',
+                'code' => $code,
+                'redirect_uri' => $redirectUri,
+                'client_id' => (string)($providerCfg['client_id'] ?? ''),
+                'client_secret' => (string)($providerCfg['client_secret'] ?? ''),
+            ])
+        );
+        if (($tokenResp['status'] ?? 500) !== 200) {
+            throw new RuntimeException('OIDC authorization code exchange failed.');
+        }
+        $tokenJson = json_decode((string)($tokenResp['body'] ?? ''), true);
+        $idToken = trim((string)($tokenJson['id_token'] ?? ''));
+        $accessToken = trim((string)($tokenJson['access_token'] ?? ''));
+    }
+
+    $claims = [];
+    if ($idToken !== '') {
+        $claims = verifyRs256Jwt($idToken, $providerCfg, $httpFn);
+    } elseif ($accessToken !== '' && !empty($providerCfg['userinfo_url'])) {
+        $uiResp = $httpFn(
+            'GET',
+            (string)$providerCfg['userinfo_url'],
+            ['Authorization' => 'Bearer ' . $accessToken],
+            null
+        );
+        if (($uiResp['status'] ?? 500) !== 200) {
+            throw new RuntimeException('Userinfo lookup failed.');
+        }
+        $uiData = json_decode((string)($uiResp['body'] ?? ''), true);
+        if (!is_array($uiData)) {
+            throw new RuntimeException('Invalid userinfo response.');
+        }
+        $claims = $uiData;
+        if (!isset($claims['sub']) && isset($claims['id'])) {
+            $claims['sub'] = (string)$claims['id'];
+        }
+        if (!isset($claims['email_verified']) && !empty($claims['email'])) {
+            $claims['email_verified'] = true;
+        }
+    } else {
+        throw new RuntimeException('OIDC id_token or authorization code is required.');
+    }
+
+    if (empty($claims['name']) && !empty($params['user'])) {
+        $appleUser = is_array($params['user'])
+            ? $params['user']
+            : json_decode((string)$params['user'], true);
+        if (is_array($appleUser) && is_array($appleUser['name'] ?? null)) {
+            $fullName = trim(
+                (string)($appleUser['name']['firstName'] ?? '')
+                . ' '
+                . (string)($appleUser['name']['lastName'] ?? '')
+            );
+            if ($fullName !== '') {
+                $claims['name'] = $fullName;
+            }
+        }
+    }
+
+    return $claims;
+}
+
+function resolveOidcUserAccount(
+    PDO $pdo,
+    string $providerId,
+    array $claims
+): string {
+    $subject = trim((string)($claims['sub'] ?? ''));
+    if ($subject === '') {
+        throw new RuntimeException('OIDC token missing subject identifier.');
+    }
+
+    $email = isset($claims['email']) ? trim((string)$claims['email']) : null;
+    $emailVerified = isset($claims['email_verified'])
+        ? filter_var($claims['email_verified'], FILTER_VALIDATE_BOOLEAN)
+        : ($providerId === 'facebook');
+    $displayName = trim((string)($claims['name'] ?? ($email ?? $subject)));
+
+    $findStmt = $pdo->prepare(
+        'SELECT id FROM users WHERE oidc_provider = :provider AND oidc_subject = :subject LIMIT 1'
+    );
+    $findStmt->execute([
+        ':provider' => $providerId,
+        ':subject' => $subject,
+    ]);
+    $existingUser = $findStmt->fetch();
+
+    if ($existingUser) {
+        $userId = (string)$existingUser['id'];
+        $updateStmt = $pdo->prepare(
+            'UPDATE users SET email = COALESCE(:email, email), display_name = :display_name WHERE id = :id'
+        );
+        $updateStmt->execute([
+            ':email' => $email !== '' ? $email : null,
+            ':display_name' => $displayName,
+            ':id' => $userId,
+        ]);
+        return $userId;
+    }
+
+    $userId = 'user_' . bin2hex(random_bytes(12));
+    $usernameBase = ($email !== null && $email !== '') ? $email : ($providerId . '_' . $subject);
+    $dupStmt = $pdo->prepare('SELECT id FROM users WHERE username = :username LIMIT 1');
+    $dupStmt->execute([':username' => $usernameBase]);
+    if ($dupStmt->fetch()) {
+        $usernameBase = $usernameBase . '_' . substr(hash('sha256', $providerId . ':' . $subject), 0, 8);
+    }
+
+    $insertStmt = $pdo->prepare(
+        'INSERT INTO users (id, username, email, display_name, oidc_provider, oidc_subject) '
+        . 'VALUES (:id, :username, :email, :display_name, :provider, :subject)'
+    );
+    $insertStmt->execute([
+        ':id' => $userId,
+        ':username' => $usernameBase,
+        ':email' => $email !== '' ? $email : null,
+        ':display_name' => $displayName,
+        ':provider' => $providerId,
+        ':subject' => $subject,
+    ]);
+    ensureMemberRoleAssigned($pdo, $userId);
+    autoLinkMembersForOidcUser($pdo, $userId, $email, $emailVerified);
+    return $userId;
+}
+
 function handleOidcRequest(
     PDO $pdo,
     array $config,
     string $method,
     array $query,
     array $body,
-    ?callable $httpRequestFn = null
+    ?callable $httpRequestFn = null,
+    array $server = []
 ): array {
     $httpFn = $httpRequestFn ?? 'defaultOidcHttpRequest';
     $providersCfg = is_array($config['oidc_providers'] ?? null) ? $config['oidc_providers'] : [];
     $upperMethod = strtoupper($method);
-    $action = trim((string)($query['action'] ?? ($body['action'] ?? '')));
+    $params = array_merge($query, $body);
+    $action = trim((string)($params['action'] ?? ''));
 
     if ($upperMethod === 'GET' && ($action === '' || $action === 'providers')) {
         $enabledProviders = [];
@@ -340,6 +665,7 @@ function handleOidcRequest(
     if ($upperMethod === 'GET' && $action === 'authorize') {
         $providerId = trim((string)($query['provider'] ?? ''));
         $redirectUri = trim((string)($query['redirect_uri'] ?? ''));
+        $returnTo = trim((string)($query['return_to'] ?? ''));
         $providerCfg = $providersCfg[$providerId] ?? null;
         if (!is_array($providerCfg) || empty($providerCfg['enabled'])) {
             return [
@@ -347,14 +673,35 @@ function handleOidcRequest(
                 'body' => ['error' => 'Unsupported or disabled OIDC provider.'],
             ];
         }
-        $state = buildSignedOidcState($config, $providerId);
-        $params = http_build_query([
+        $state = buildSignedOidcState($config, $providerId, $redirectUri, $returnTo);
+
+        if (!empty($providerCfg['is_mock'])) {
+            $mockEndpoint = deriveCurrentOidcEndpointUrl($server);
+            $sep = str_contains($mockEndpoint, '?') ? '&' : '?';
+            return [
+                'status' => 200,
+                'body' => [
+                    'provider' => $providerId,
+                    'state' => $state,
+                    'authorizeUrl' => $mockEndpoint . $sep . http_build_query([
+                        'action' => 'mock_login',
+                        'redirect_uri' => $redirectUri,
+                        'state' => $state,
+                    ]),
+                ],
+            ];
+        }
+
+        $authParams = [
             'client_id' => (string)($providerCfg['client_id'] ?? ''),
             'redirect_uri' => $redirectUri,
             'response_type' => 'code',
             'scope' => (string)($providerCfg['scopes'] ?? 'openid email profile'),
             'state' => $state,
-        ]);
+        ];
+        if ($providerId === 'apple') {
+            $authParams['response_mode'] = 'form_post';
+        }
         $authorizeBase = (string)($providerCfg['authorize_url'] ?? '');
         $sep = str_contains($authorizeBase, '?') ? '&' : '?';
         return [
@@ -362,7 +709,154 @@ function handleOidcRequest(
             'body' => [
                 'provider' => $providerId,
                 'state' => $state,
-                'authorizeUrl' => $authorizeBase . $sep . $params,
+                'authorizeUrl' => $authorizeBase . $sep . http_build_query($authParams),
+            ],
+        ];
+    }
+
+    if ($upperMethod === 'GET' && $action === 'mock_login') {
+        $mockCfg = $providersCfg['dev_mock'] ?? null;
+        if (!is_array($mockCfg) || empty($mockCfg['enabled']) || empty($mockCfg['is_mock'])) {
+            return [
+                'status' => 404,
+                'body' => ['error' => 'Dev OIDC simulator is disabled.'],
+            ];
+        }
+        $state = trim((string)($query['state'] ?? ''));
+        $statePayload = decodeSignedOidcState($config, $state, 'dev_mock');
+        if ($statePayload === null) {
+            return [
+                'status' => 400,
+                'body' => ['error' => 'Invalid or expired simulator state.'],
+            ];
+        }
+        $redirectUri = trim((string)($statePayload['redirect_uri'] ?? ($query['redirect_uri'] ?? '')));
+        $customEmail = trim((string)($query['email'] ?? ''));
+        if ($customEmail !== '') {
+            $displayName = trim((string)($query['name'] ?? $customEmail));
+            $sub = 'mock_' . substr(hash('sha256', strtolower($customEmail)), 0, 16);
+            $code = buildSignedMockGrant($config, $customEmail, $displayName, $sub);
+            $sep = str_contains($redirectUri, '?') ? '&' : '?';
+            return [
+                'status' => 302,
+                'redirect' => $redirectUri . $sep . http_build_query([
+                    'code' => $code,
+                    'state' => $state,
+                ]),
+            ];
+        }
+
+        $memberCode = buildSignedMockGrant($config, 'member@localhost', 'Demo Club Member', 'mock_demo_member');
+        $sep = str_contains($redirectUri, '?') ? '&' : '?';
+        $memberUrl = htmlspecialchars(
+            $redirectUri . $sep . http_build_query(['code' => $memberCode, 'state' => $state]),
+            ENT_QUOTES,
+            'UTF-8'
+        );
+        $actionSelf = htmlspecialchars(deriveCurrentOidcEndpointUrl($server), ENT_QUOTES, 'UTF-8');
+        $stateEsc = htmlspecialchars($state, ENT_QUOTES, 'UTF-8');
+        $html = <<<HTML
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dev SSO Simulator</title></head>
+<body style="font-family:sans-serif;max-width:460px;margin:40px auto;padding:16px">
+  <h2>Dev SSO Simulator (Local Only)</h2>
+  <p>Simulate returning from an OIDC provider into the Dojo app callback.</p>
+  <p><a href="{$memberUrl}" style="display:inline-block;padding:10px 16px;background:#1976d2;color:#fff;text-decoration:none;border-radius:4px">Continue as Demo Club Member (member@localhost)</a></p>
+  <hr style="margin:20px 0">
+  <form method="GET" action="{$actionSelf}">
+    <input type="hidden" name="action" value="mock_login">
+    <input type="hidden" name="state" value="{$stateEsc}">
+    <label>Or sign in with custom email:<br>
+      <input type="email" name="email" placeholder="student@yoseikan.com.au" required style="width:100%;padding:8px;margin:6px 0">
+    </label>
+    <label>Display Name:<br>
+      <input type="text" name="name" placeholder="Test Student" style="width:100%;padding:8px;margin:6px 0">
+    </label>
+    <button type="submit" style="padding:8px 14px">Simulate OIDC Sign In</button>
+  </form>
+</body>
+</html>
+HTML;
+        return [
+            'status' => 200,
+            'contentType' => 'text/html; charset=utf-8',
+            'rawBody' => $html,
+        ];
+    }
+
+    if ($action === 'callback' && ($upperMethod === 'GET' || $upperMethod === 'POST')) {
+        $state = trim((string)($params['state'] ?? ''));
+        $requestedProvider = trim((string)($params['provider'] ?? ''));
+        $statePayload = $state !== ''
+            ? decodeSignedOidcState($config, $state, $requestedProvider !== '' ? $requestedProvider : null)
+            : null;
+        $returnBase = deriveSubfolderReturnUrl(
+            is_array($statePayload) ? ($statePayload['return_to'] ?? null) : null,
+            $server
+        );
+
+        if ($statePayload === null) {
+            return [
+                'status' => 302,
+                'redirect' => $returnBase . '#oidc_error=' . rawurlencode('Invalid or expired sign-in state.'),
+            ];
+        }
+
+        $providerError = trim((string)($params['error_description'] ?? ($params['error'] ?? '')));
+        if ($providerError !== '') {
+            return [
+                'status' => 302,
+                'redirect' => $returnBase . '#oidc_error=' . rawurlencode($providerError),
+            ];
+        }
+
+        $providerId = (string)($statePayload['provider'] ?? $requestedProvider);
+        $providerCfg = $providersCfg[$providerId] ?? null;
+        if (!is_array($providerCfg) || empty($providerCfg['enabled'])) {
+            return [
+                'status' => 302,
+                'redirect' => $returnBase . '#oidc_error=' . rawurlencode('Unsupported or disabled OIDC provider.'),
+            ];
+        }
+
+        if (trim((string)($params['redirect_uri'] ?? '')) === '' && !empty($statePayload['redirect_uri'])) {
+            $params['redirect_uri'] = (string)$statePayload['redirect_uri'];
+        }
+
+        try {
+            $claims = exchangeOidcClaimsFromParams($config, $providerCfg, $providerId, $params, $httpFn);
+            $userId = resolveOidcUserAccount($pdo, $providerId, $claims);
+            $ticket = issueOidcTicket($pdo, $userId, 120);
+            return [
+                'status' => 302,
+                'redirect' => $returnBase . '#oidc_ticket=' . rawurlencode($ticket),
+            ];
+        } catch (Throwable $e) {
+            return [
+                'status' => 302,
+                'redirect' => $returnBase . '#oidc_error=' . rawurlencode($e->getMessage()),
+            ];
+        }
+    }
+
+    if ($upperMethod === 'POST' && $action === 'exchange_ticket') {
+        $ticket = trim((string)($body['ticket'] ?? ''));
+        $userId = consumeOidcTicket($pdo, $ticket);
+        if ($userId === null) {
+            return [
+                'status' => 401,
+                'body' => ['error' => 'Invalid or expired OIDC sign-in ticket.'],
+            ];
+        }
+        $ttl = (int)($config['session_ttl_seconds'] ?? 2592000);
+        $token = issueSessionToken($pdo, $userId, $ttl);
+        $userAccount = fetchUserAccount($pdo, $userId);
+        return [
+            'status' => 200,
+            'body' => [
+                'token' => $token,
+                'user' => $userAccount,
             ],
         ];
     }
@@ -386,136 +880,14 @@ function handleOidcRequest(
             }
         }
 
-        $idToken = trim((string)($body['id_token'] ?? ''));
-        $accessToken = '';
-        $code = trim((string)($body['code'] ?? ''));
-        $redirectUri = trim((string)($body['redirect_uri'] ?? ''));
-
-        if ($idToken === '' && $code !== '') {
-            $tokenUrl = trim((string)($providerCfg['token_url'] ?? ''));
-            if ($tokenUrl === '') {
-                return [
-                    'status' => 400,
-                    'body' => ['error' => 'Provider token_url is not configured.'],
-                ];
-            }
-            $tokenResp = $httpFn(
-                'POST',
-                $tokenUrl,
-                ['Content-Type' => 'application/x-www-form-urlencoded'],
-                http_build_query([
-                    'grant_type' => 'authorization_code',
-                    'code' => $code,
-                    'redirect_uri' => $redirectUri,
-                    'client_id' => (string)($providerCfg['client_id'] ?? ''),
-                    'client_secret' => (string)($providerCfg['client_secret'] ?? ''),
-                ])
-            );
-            if (($tokenResp['status'] ?? 500) !== 200) {
-                return [
-                    'status' => 401,
-                    'body' => ['error' => 'OIDC authorization code exchange failed.'],
-                ];
-            }
-            $tokenJson = json_decode((string)($tokenResp['body'] ?? ''), true);
-            $idToken = trim((string)($tokenJson['id_token'] ?? ''));
-            $accessToken = trim((string)($tokenJson['access_token'] ?? ''));
-        }
-
-        $claims = [];
         try {
-            if ($idToken !== '') {
-                $claims = verifyRs256Jwt($idToken, $providerCfg, $httpFn);
-            } elseif ($accessToken !== '' && !empty($providerCfg['userinfo_url'])) {
-                $uiResp = $httpFn(
-                    'GET',
-                    (string)$providerCfg['userinfo_url'],
-                    ['Authorization' => 'Bearer ' . $accessToken],
-                    null
-                );
-                if (($uiResp['status'] ?? 500) !== 200) {
-                    throw new RuntimeException('Userinfo lookup failed.');
-                }
-                $uiData = json_decode((string)($uiResp['body'] ?? ''), true);
-                if (!is_array($uiData)) {
-                    throw new RuntimeException('Invalid userinfo response.');
-                }
-                $claims = $uiData;
-                if (!isset($claims['sub']) && isset($claims['id'])) {
-                    $claims['sub'] = (string)$claims['id'];
-                }
-                if (!isset($claims['email_verified']) && !empty($claims['email'])) {
-                    $claims['email_verified'] = true;
-                }
-            } else {
-                return [
-                    'status' => 400,
-                    'body' => ['error' => 'OIDC id_token or authorization code is required.'],
-                ];
-            }
+            $claims = exchangeOidcClaimsFromParams($config, $providerCfg, $providerId, $body, $httpFn);
+            $userId = resolveOidcUserAccount($pdo, $providerId, $claims);
         } catch (Throwable $e) {
             return [
                 'status' => 401,
                 'body' => ['error' => $e->getMessage()],
             ];
-        }
-
-        $subject = trim((string)($claims['sub'] ?? ''));
-        if ($subject === '') {
-            return [
-                'status' => 401,
-                'body' => ['error' => 'OIDC token missing subject identifier.'],
-            ];
-        }
-
-        $email = isset($claims['email']) ? trim((string)$claims['email']) : null;
-        $emailVerified = isset($claims['email_verified'])
-            ? filter_var($claims['email_verified'], FILTER_VALIDATE_BOOLEAN)
-            : ($providerId === 'facebook');
-        $displayName = trim((string)($claims['name'] ?? ($email ?? $subject)));
-
-        $findStmt = $pdo->prepare(
-            'SELECT id FROM users WHERE oidc_provider = :provider AND oidc_subject = :subject LIMIT 1'
-        );
-        $findStmt->execute([
-            ':provider' => $providerId,
-            ':subject' => $subject,
-        ]);
-        $existingUser = $findStmt->fetch();
-
-        if ($existingUser) {
-            $userId = (string)$existingUser['id'];
-            $updateStmt = $pdo->prepare(
-                'UPDATE users SET email = COALESCE(:email, email), display_name = :display_name WHERE id = :id'
-            );
-            $updateStmt->execute([
-                ':email' => $email !== '' ? $email : null,
-                ':display_name' => $displayName,
-                ':id' => $userId,
-            ]);
-        } else {
-            $userId = 'user_' . bin2hex(random_bytes(12));
-            $usernameBase = ($email !== null && $email !== '') ? $email : ($providerId . '_' . $subject);
-            $dupStmt = $pdo->prepare('SELECT id FROM users WHERE username = :username LIMIT 1');
-            $dupStmt->execute([':username' => $usernameBase]);
-            if ($dupStmt->fetch()) {
-                $usernameBase = $usernameBase . '_' . substr(hash('sha256', $providerId . ':' . $subject), 0, 8);
-            }
-
-            $insertStmt = $pdo->prepare(
-                'INSERT INTO users (id, username, email, display_name, oidc_provider, oidc_subject) '
-                . 'VALUES (:id, :username, :email, :display_name, :provider, :subject)'
-            );
-            $insertStmt->execute([
-                ':id' => $userId,
-                ':username' => $usernameBase,
-                ':email' => $email !== '' ? $email : null,
-                ':display_name' => $displayName,
-                ':provider' => $providerId,
-                ':subject' => $subject,
-            ]);
-            ensureMemberRoleAssigned($pdo, $userId);
-            autoLinkMembersForOidcUser($pdo, $userId, $email, $emailVerified);
         }
 
         $ttl = (int)($config['session_ttl_seconds'] ?? 2592000);
@@ -538,7 +910,6 @@ function handleOidcRequest(
 }
 
 if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
-    header('Content-Type: application/json; charset=utf-8');
     header('Access-Control-Allow-Origin: *');
     header('Access-Control-Allow-Headers: Content-Type, Authorization');
     header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
@@ -557,17 +928,33 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
         if (!is_array($decodedBody)) {
             $decodedBody = [];
         }
+        if (!empty($_POST)) {
+            $decodedBody = array_merge($_POST, $decodedBody);
+        }
 
         $response = handleOidcRequest(
             $pdo,
             $config,
             $method,
             $_GET,
-            $decodedBody
+            $decodedBody,
+            null,
+            $_SERVER
         );
+        if (!empty($response['redirect'])) {
+            header('Location: ' . (string)$response['redirect'], true, 302);
+            exit;
+        }
+        $contentType = (string)($response['contentType'] ?? 'application/json; charset=utf-8');
+        header('Content-Type: ' . $contentType);
         http_response_code((int)$response['status']);
-        echo json_encode($response['body']);
+        if (isset($response['rawBody'])) {
+            echo (string)$response['rawBody'];
+        } else {
+            echo json_encode($response['body']);
+        }
     } catch (Throwable $e) {
+        header('Content-Type: application/json; charset=utf-8');
         http_response_code(500);
         echo json_encode(['error' => 'OIDC authentication service error']);
     }

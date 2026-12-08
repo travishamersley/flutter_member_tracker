@@ -105,12 +105,36 @@ class _LoginScreenState extends State<LoginScreen> {
     });
 
     try {
-      await widget.authService.setServerUrl(_serverUrlController.text);
+      if (!widget.authService.isWeb) {
+        await widget.authService.setServerUrl(_serverUrlController.text);
+      }
       if (widget.oidcSignInHandler != null) {
         await widget.oidcSignInHandler!(provider);
         if (mounted) {
           widget.onSignedIn?.call();
         }
+        return;
+      }
+
+      if (widget.authService.isWeb) {
+        final oidcEndpoint = widget.authService.buildEndpointUri('oidc.php');
+        final callbackUri = oidcEndpoint.replace(
+          queryParameters: {
+            ...oidcEndpoint.queryParameters,
+            'action': 'callback',
+            'provider': provider.id,
+          },
+        );
+        final webBase = widget.authService.webBaseUri;
+        final returnTo = (webBase.scheme == 'http' || webBase.scheme == 'https')
+            ? webBase.replace(query: null, fragment: null).toString()
+            : null;
+        final authUri = await widget.authService.buildOidcAuthorizeUrl(
+          provider: provider.id,
+          redirectUri: callbackUri.toString(),
+          returnTo: returnTo,
+        );
+        widget.authService.navigateWebToUrl(authUri.toString());
         return;
       }
 
@@ -277,7 +301,10 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Widget _buildErrorBanner() {
-    if (_errorMessage == null) return const SizedBox.shrink();
+    final displayedError = _errorMessage ?? widget.authService.lastError;
+    if (displayedError == null || displayedError.isEmpty) {
+      return const SizedBox.shrink();
+    }
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: Container(
@@ -287,7 +314,7 @@ class _LoginScreenState extends State<LoginScreen> {
           borderRadius: BorderRadius.circular(6),
         ),
         child: Text(
-          _errorMessage!,
+          displayedError,
           style: TextStyle(color: Colors.red.shade900),
         ),
       ),

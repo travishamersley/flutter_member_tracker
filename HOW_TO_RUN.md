@@ -13,49 +13,63 @@ This document provides instructions on how to run the local PHP + MySQL backend 
 
 ## Running the Local Backend Server (PHP + MySQL)
 
-A [compose.yaml](compose.yaml) stack is provided at the repository root. It starts:
+A [compose.yaml](compose.yaml) stack is provided at the repository root. It mirrors production subfolder hosting alongside a public root website:
 - **`db` (`mariadb:11`)**: Automatically creates the `dojo_tracker` database and imports [server/schema.sql](server/schema.sql) on first boot.
-- **`web` ([server/Dockerfile](server/Dockerfile))**: Runs PHP 8.3 + Apache with `pdo_mysql` serving [server/api/](server/api) at `http://localhost:8080/api/`.
+- **`web` ([server/Dockerfile](server/Dockerfile))**: Runs PHP 8.3 + Apache with `pdo_mysql`, serving a minimal public root placeholder at `http://localhost:8080/`, the built Flutter Web app at `http://localhost:8080/dojo/`, and the PHP backend at `http://localhost:8080/dojo/api/`.
 
-### 1. Start the Server & Database
+### 1. Build the Web Bundle & Start the Server
 
-From the repository root:
+First build the Flutter Web subfolder bundle (`build/web` and `dist/dojo/`), then start the containers:
 
 ```bash
+./scripts/build_web_bundle.sh /dojo/
 docker compose up --build -d
 # Or, if using Podman with podman-compose:
 podman-compose up --build -d
 ```
 
-Verify the API responds once the database finishes initializing:
+Verify the subfolder app and API respond once the database finishes initializing:
 
 ```bash
-curl http://127.0.0.1:8080/api/oidc.php?action=providers
+curl http://127.0.0.1:8080/dojo/api/oidc.php?action=providers
 ```
 
-### 2. Local Configuration & Default Admin Sign-In
+Then open **http://localhost:8080/dojo/** in your browser.
 
-Out of the box, [compose.yaml](compose.yaml) passes `DOJO_DB_DSN`, `DOJO_DB_USER`, and `DOJO_DB_PASS` into [server/config.example.php](server/config.example.php), so no extra config file is needed for basic local development.
+### 2. Local Configuration, Dev OIDC Simulator, & Default Admin Sign-In
+
+Out of the box, [compose.yaml](compose.yaml) passes `DOJO_DB_DSN`, `DOJO_DB_USER`, and `DOJO_DB_PASS` into [server/config.example.php](server/config.example.php), and sets `DOJO_OIDC_DEV_MOCK=1` so the **Dev SSO Simulator** button is available locally without registering external OAuth credentials.
 
 - **Default Admin Username:** `admin`
 - **Default Admin Password:** `password`
 
 > [!IMPORTANT]
-> For production hosting or custom OIDC provider credentials (Google, Apple, Facebook), copy `server/config.example.php` to `server/config.php` (`server/config.php` is git-ignored) and set strong database credentials, admin password hash, and `oidc_state_secret`.
+> For production hosting, keep `DOJO_OIDC_DEV_MOCK` unset (`0`/disabled), and place your production config outside `public_html` as `dojo_config.php` (or inside your app folder as `config.php`—never committed to git) with strong DB credentials, Admin password hash, `oidc_state_secret`, and real OIDC credentials.
 
-### 3. Server URL to Enter in the App
+### 3. Configuring OIDC Providers for Hosted Subfolder Deployment
 
-Depending on where you launch the Flutter client, enter this **Server URL** on the Sign In screen:
+When deploying to a subfolder alongside your existing public website (for example `https://yoseikan.com.au/dojo/`):
 
-| Client Platform | Server URL |
-| :--- | :--- |
-| **Web (Chrome)** | `http://localhost:8080/api` |
-| **Linux / Windows / macOS Desktop / iOS Simulator** | `http://127.0.0.1:8080/api` |
-| **Android Emulator** | `http://10.0.2.2:8080/api` |
+1. Package the uploadable folder (this leaves your public root `index.html` untouched):
+   ```bash
+   ./scripts/build_web_bundle.sh /dojo/
+   ```
+   Upload `dist/dojo/` into `public_html/dojo/`. The included `.htaccess` isolates `/dojo/` and `/dojo/api/` from root CMS/WordPress rewrite rules and blocks direct HTTP access to config files and `.sql` schemas.
+2. Register the following **Authorized Redirect / Callback URIs** with each OIDC provider:
+   - **Google:** `https://yoseikan.com.au/dojo/api/oidc.php?action=callback&provider=google`
+   - **Facebook:** `https://yoseikan.com.au/dojo/api/oidc.php?action=callback&provider=facebook`
+   - **Apple** *(Sign in with Apple uses `form_post`)*: `https://yoseikan.com.au/dojo/api/oidc.php?action=callback&provider=apple`
 
-*(When deployed on production shared hosting alongside `build/web`, Flutter Web defaults to `/api` on the same origin.)*
+### 4. Server URL on Native Clients
 
-### 4. Stopping & Resetting the Database
+Web builds hosted at `/dojo/` resolve their relative `api/` endpoint automatically with no Server URL input. For native desktop/mobile clients connecting to your server:
+
+| Client Platform | Local Compose URL | Production Hosted URL |
+| :--- | :--- | :--- |
+| **Linux / Windows / macOS Desktop / iOS Simulator** | `http://127.0.0.1:8080/dojo/api` | `https://yoseikan.com.au/dojo/api` |
+| **Android Emulator** | `http://10.0.2.2:8080/dojo/api` | `https://yoseikan.com.au/dojo/api` |
+
+### 5. Stopping & Resetting the Database
 
 ```bash
 # Stop containers while preserving database data:

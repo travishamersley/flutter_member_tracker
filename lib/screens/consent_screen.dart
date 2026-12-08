@@ -6,8 +6,8 @@ import 'package:signature/signature.dart';
 import 'package:path_provider/path_provider.dart';
 import 'dart:async';
 import 'dart:convert';
-import 'package:camera_linux/camera_linux.dart';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
+import 'package:membership_tracker/services/linux_camera.dart';
 class ConsentScreen extends StatefulWidget {
   final String documentText;
   final String signeeName;
@@ -32,7 +32,7 @@ class _ConsentScreenState extends State<ConsentScreen> {
     exportBackgroundColor: Colors.white,
   );
   bool _isSaving = false;
-  CameraLinux? _linuxCamera;
+  LinuxCameraHandle? _linuxCamera;
   Timer? _linuxPreviewTimer;
   Uint8List? _linuxPreviewFrame;
 
@@ -65,7 +65,7 @@ class _ConsentScreenState extends State<ConsentScreen> {
     }
     try {
       if (Platform.isLinux) {
-        _linuxCamera = CameraLinux();
+        _linuxCamera = LinuxCameraHandle();
         await _linuxCamera!.initializeCamera();
         _linuxPreviewTimer = Timer.periodic(const Duration(milliseconds: 100), (timer) async {
           if (!mounted) return;

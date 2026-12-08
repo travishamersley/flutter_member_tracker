@@ -3,9 +3,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:local_auth/local_auth.dart';
+import 'package:membership_tracker/services/web_browser.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 typedef BiometricAuthenticator = Future<bool> Function();
+typedef WebUrlNavigator = void Function(String url);
+typedef WebFragmentClearer = void Function();
 
 class OidcProviderInfo {
   final String id;
@@ -147,6 +150,8 @@ class AuthService extends ChangeNotifier {
   final Uri _webBaseUri;
   final http.Client _httpClient;
   final BiometricAuthenticator _biometricAuthenticator;
+  final WebUrlNavigator _webUrlNavigator;
+  final WebFragmentClearer _webFragmentClearer;
 
   String _serverUrl = '';
   String? _bearerToken;
@@ -161,9 +166,13 @@ class AuthService extends ChangeNotifier {
     http.Client? httpClient,
     BiometricAuthenticator? biometricAuthenticator,
     LocalAuthentication? localAuth,
+    WebUrlNavigator? onNavigateWebUrl,
+    WebFragmentClearer? onClearWebFragment,
   }) : _isWeb = isWeb ?? kIsWeb,
        _webBaseUri = webBaseUri ?? Uri.base,
        _httpClient = httpClient ?? http.Client(),
+       _webUrlNavigator = onNavigateWebUrl ?? defaultWebNavigateToUrl,
+       _webFragmentClearer = onClearWebFragment ?? defaultClearWebUrlFragment,
        _biometricAuthenticator =
            biometricAuthenticator ??
            (() => _defaultBiometricAuthenticate(
@@ -276,6 +285,10 @@ class AuthService extends ChangeNotifier {
           _isUnlocked = _isUnlocked || _isWeb;
         }
       } catch (_) {}
+    }
+
+    if (_isWeb) {
+      await consumeWebOidcFragmentIfPresent();
     }
 
     notifyListeners();
@@ -484,9 +497,80 @@ class AuthService extends ChangeNotifier {
     }
   }
 
+  void navigateWebToUrl(String url) {
+    _webUrlNavigator(url);
+  }
+
+  Future<UserAccount?> consumeWebOidcFragmentIfPresent() async {
+    if (!_isWeb) return null;
+    var fragment = _webBaseUri.fragment.trim();
+    if (fragment.isEmpty) return null;
+    if (fragment.startsWith('?')) {
+      fragment = fragment.substring(1);
+    }
+    if (!fragment.contains('oidc_ticket=') &&
+        !fragment.contains('oidc_error=')) {
+      return null;
+    }
+
+    final params = Uri.splitQueryString(fragment);
+    final oidcError = params['oidc_error']?.trim() ?? '';
+    if (oidcError.isNotEmpty) {
+      lastError = oidcError;
+      _webFragmentClearer();
+      notifyListeners();
+      return null;
+    }
+
+    final ticket = params['oidc_ticket']?.trim() ?? '';
+    if (ticket.isEmpty) {
+      return null;
+    }
+
+    try {
+      return await completeOidcTicketLogin(ticket: ticket);
+    } catch (_) {
+      return null;
+    } finally {
+      _webFragmentClearer();
+    }
+  }
+
+  Future<UserAccount> completeOidcTicketLogin({
+    required String ticket,
+  }) async {
+    lastError = null;
+    if (!hasServerUrl) {
+      const msg = 'Server URL is required for OIDC sign in.';
+      lastError = msg;
+      notifyListeners();
+      throw const AuthException(msg);
+    }
+
+    final uri = buildEndpointUri('oidc.php');
+    http.Response response;
+    try {
+      response = await _httpClient.post(
+        uri,
+        headers: const {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'action': 'exchange_ticket',
+          'ticket': ticket,
+        }),
+      );
+    } catch (e) {
+      lastError = 'Unable to reach server: $e';
+      notifyListeners();
+      throw AuthException('Unable to reach server: $e');
+    }
+
+    return _decodeAuthResponseAndPersist(response);
+  }
+
   Future<Uri> buildOidcAuthorizeUrl({
     required String provider,
     required String redirectUri,
+    String? returnTo,
   }) async {
     final baseUri = buildEndpointUri('oidc.php');
     final uri = baseUri.replace(
@@ -495,6 +579,7 @@ class AuthService extends ChangeNotifier {
         'action': 'authorize',
         'provider': provider,
         'redirect_uri': redirectUri,
+        if (returnTo != null && returnTo.isNotEmpty) 'return_to': returnTo,
       },
     );
     final response = await _httpClient.get(uri);

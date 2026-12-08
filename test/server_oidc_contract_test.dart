@@ -38,5 +38,28 @@ void main() {
         expect(syncPhp, contains('user_member_access'));
       },
     );
+
+    test(
+      'server/schema.sql, oidc.php, config.example.php, and compose.yaml support browser callback, one-time tickets, and opt-in dev_mock',
+      () async {
+        final sql = await File('server/schema.sql').readAsString();
+        expect(sql, contains('CREATE TABLE IF NOT EXISTS oidc_tickets'));
+
+        final php = await File('server/api/oidc.php').readAsString();
+        expect(php, contains('oidc_tickets'));
+        expect(php, contains('exchange_ticket'));
+        expect(php, contains('callback'));
+        expect(php, contains('oidc_ticket='));
+        expect(php, contains(r'$_POST'));
+        expect(php, contains('mock_login'));
+
+        final cfg = await File('server/config.example.php').readAsString();
+        expect(cfg, contains('dev_mock'));
+        expect(cfg, contains('DOJO_OIDC_DEV_MOCK'));
+
+        final compose = await File('compose.yaml').readAsString();
+        expect(compose, contains('DOJO_OIDC_DEV_MOCK'));
+      },
+    );
   });
 }

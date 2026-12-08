@@ -83,6 +83,61 @@ void main() {
       expect(user.isMember, isTrue);
       expect(user.linkedMemberIds, ['mem_parent', 'mem_child_1']);
     });
+
+    test('AuthService on Web consumes #oidc_ticket=... from subfolder URL, exchanges ticket, unlocks session, and clears fragment', () async {
+      Map<String, dynamic>? posted;
+      bool fragmentCleared = false;
+      final client = MockClient((request) async {
+        if (request.url.toString() == 'https://yoseikan.com.au/dojo/api/oidc.php' &&
+            request.method == 'POST') {
+          posted = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'token': 'session_from_ticket_123',
+              'user': {
+                'id': 'u_ticket_1',
+                'username': 'student@example.com',
+                'email': 'student@example.com',
+                'displayName': 'Student',
+                'roles': ['Member'],
+                'linkedMemberIds': ['mem_s1'],
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('Not found', 404);
+      });
+
+      final auth = AuthService(
+        httpClient: client,
+        isWeb: true,
+        webBaseUri: Uri.parse('https://yoseikan.com.au/dojo/#oidc_ticket=tkt_abc123'),
+        onClearWebFragment: () => fragmentCleared = true,
+      );
+      await auth.init();
+
+      expect(posted?['action'], 'exchange_ticket');
+      expect(posted?['ticket'], 'tkt_abc123');
+      expect(fragmentCleared, isTrue);
+      expect(auth.isUnlocked, isTrue);
+      expect(auth.bearerToken, 'session_from_ticket_123');
+      expect(auth.currentUser?.linkedMemberIds, ['mem_s1']);
+    });
+
+    test('AuthService on Web surfaces #oidc_error=... from redirect and clears fragment', () async {
+      bool fragmentCleared = false;
+      final auth = AuthService(
+        isWeb: true,
+        webBaseUri: Uri.parse('https://yoseikan.com.au/dojo/#oidc_error=Access+denied'),
+        onClearWebFragment: () => fragmentCleared = true,
+      );
+      await auth.init();
+
+      expect(fragmentCleared, isTrue);
+      expect(auth.isUnlocked, isFalse);
+      expect(auth.lastError, contains('Access denied'));
+    });
   });
 
   group('LoginScreen OIDC provider buttons', () {
@@ -190,6 +245,67 @@ void main() {
 
       expect(find.byKey(const Key('login_oidc_button_google')), findsOneWidget);
       expect(find.byKey(const Key('login_oidc_button_facebook')), findsOneWidget);
+    });
+
+    testWidgets('on Web, tapping OIDC provider starts same-window redirect with subfolder callback URI instead of manual code dialog', (tester) async {
+      Uri? authorizeRequestUri;
+      String? navigatedUrl;
+
+      final client = MockClient((request) async {
+        if (request.url.path.endsWith('/dojo/api/oidc.php') &&
+            request.url.queryParameters['action'] == 'providers') {
+          return http.Response(
+            jsonEncode({
+              'providers': [
+                {'id': 'google', 'label': 'Google'},
+              ],
+            }),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/dojo/api/oidc.php') &&
+            request.url.queryParameters['action'] == 'authorize') {
+          authorizeRequestUri = request.url;
+          return http.Response(
+            jsonEncode({
+              'provider': 'google',
+              'state': 'signed_state',
+              'authorizeUrl': 'https://accounts.google.com/o/oauth2/v2/auth?state=signed_state',
+            }),
+            200,
+          );
+        }
+        return http.Response('Not found', 404);
+      });
+
+      final auth = AuthService(
+        httpClient: client,
+        isWeb: true,
+        webBaseUri: Uri.parse('https://yoseikan.com.au/dojo/'),
+        onNavigateWebUrl: (url) => navigatedUrl = url,
+      );
+      await auth.init();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LoginScreen(authService: auth),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('login_oidc_button_google')));
+      await tester.pumpAndSettle();
+
+      expect(authorizeRequestUri, isNotNull);
+      expect(
+        authorizeRequestUri!.queryParameters['redirect_uri'],
+        'https://yoseikan.com.au/dojo/api/oidc.php?action=callback&provider=google',
+      );
+      expect(
+        navigatedUrl,
+        'https://accounts.google.com/o/oauth2/v2/auth?state=signed_state',
+      );
+      expect(find.text('Callback URL or Authorization Code'), findsNothing);
     });
   });
 }

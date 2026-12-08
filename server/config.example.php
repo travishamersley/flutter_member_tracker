@@ -57,5 +57,16 @@ return [
             'userinfo_url' => 'https://graph.facebook.com/me?fields=id,name,email',
             'scopes' => 'email public_profile',
         ],
+        // Strictly opt-in local simulator (set DOJO_OIDC_DEV_MOCK=1 in local Compose only; keep 0 in production)
+        'dev_mock' => [
+            'enabled' => filter_var(getenv('DOJO_OIDC_DEV_MOCK') ?: '0', FILTER_VALIDATE_BOOLEAN),
+            'label' => 'Dev SSO Simulator',
+            'is_mock' => true,
+            'authorize_url' => '',
+            'token_url' => '',
+            'jwks_url' => '',
+            'userinfo_url' => '',
+            'scopes' => 'openid email profile',
+        ],
     ],
 ];
