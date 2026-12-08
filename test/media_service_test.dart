@@ -340,5 +340,80 @@ void main() {
 
       expect(uploadedKeys, ['mem_q1:signature']);
     });
+
+    test('web MediaService resolves media.php relative to subfolder and root webBaseUri even if legacy /api was cached', () async {
+      SharedPreferences.setMockInitialValues({
+        AuthService.serverUrlPrefsKey: '/api',
+      });
+      final requestedUrls = <String>[];
+      final client = MockClient((request) async {
+        requestedUrls.add(request.url.toString());
+        if (request.url.path.endsWith('/api/oidc.php')) {
+          return http.Response(jsonEncode({'providers': []}), 200);
+        }
+        if (request.url.path.endsWith('/api/auth.php')) {
+          return http.Response(
+            jsonEncode({
+              'token': 'tok_sub',
+              'user': {
+                'id': 'u1',
+                'username': 'admin',
+                'email': 'a@b.c',
+                'displayName': 'Admin',
+                'roles': ['Admin'],
+              },
+            }),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/api/media.php') && request.method == 'POST') {
+          return http.Response(jsonEncode({'ok': true}), 200);
+        }
+        return http.Response('Not found', 404);
+      });
+
+      final subfolderAuth = AuthService(
+        httpClient: client,
+        isWeb: true,
+        webBaseUri: Uri.parse('https://yoseikan.com.au/dojo/'),
+      );
+      await subfolderAuth.init();
+      await subfolderAuth.login(username: 'admin', password: 'pw');
+
+      final subfolderMedia = MediaService(authService: subfolderAuth, client: client);
+      await subfolderMedia.saveMemberMedia(
+        memberId: 'm_sub',
+        kind: MemberMediaKind.signature,
+        bytes: pngSample,
+      );
+
+      final rootAuth = AuthService(
+        httpClient: client,
+        isWeb: true,
+        webBaseUri: Uri.parse('https://yoseikan.com.au/'),
+      );
+      await rootAuth.init();
+      await rootAuth.login(username: 'admin', password: 'pw');
+
+      final rootMedia = MediaService(authService: rootAuth, client: client);
+      await rootMedia.saveMemberMedia(
+        memberId: 'm_root',
+        kind: MemberMediaKind.photo,
+        bytes: pngSample,
+      );
+
+      expect(
+        requestedUrls,
+        contains(
+          'https://yoseikan.com.au/dojo/api/media.php?member_id=m_sub&kind=signature',
+        ),
+      );
+      expect(
+        requestedUrls,
+        contains(
+          'https://yoseikan.com.au/api/media.php?member_id=m_root&kind=photo',
+        ),
+      );
+    });
   });
 }

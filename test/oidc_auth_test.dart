@@ -3,8 +3,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:membership_tracker/controllers/club_controller.dart';
+import 'package:membership_tracker/main.dart';
+import 'package:membership_tracker/screens/dashboard_screen.dart';
 import 'package:membership_tracker/screens/login_screen.dart';
+import 'package:membership_tracker/screens/member_portal_screen.dart';
 import 'package:membership_tracker/services/auth_service.dart';
+import 'package:membership_tracker/services/club_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -306,6 +311,70 @@ void main() {
         'https://accounts.google.com/o/oauth2/v2/auth?state=signed_state',
       );
       expect(find.text('Callback URL or Authorization Code'), findsNothing);
+    });
+
+    testWidgets('MainApp launch on Web with #oidc_ticket=... exchanges ticket and routes Role directly to MemberPortalScreen or DashboardScreen', (tester) async {
+      Future<void> verifyLaunchForRoles(
+        List<String> roles,
+        Type expectedScreen,
+      ) async {
+        SharedPreferences.setMockInitialValues({});
+        final client = MockClient((request) async {
+          if (request.url.path.endsWith('/dojo/api/oidc.php') &&
+              request.method == 'POST') {
+            return http.Response(
+              jsonEncode({
+                'token': 'tok_role_${roles.first}',
+                'user': {
+                  'id': 'u_${roles.first}',
+                  'username': '${roles.first.toLowerCase()}@yoseikan.com.au',
+                  'email': '${roles.first.toLowerCase()}@yoseikan.com.au',
+                  'displayName': roles.first,
+                  'roles': roles,
+                  'linkedMemberIds': const <String>[],
+                },
+              }),
+              200,
+            );
+          }
+          if (request.url.path.endsWith('/dojo/api/sync.php')) {
+            return http.Response(
+              jsonEncode({
+                'version': 2,
+                'members': [],
+                'transactions': [],
+                'attendance': [],
+                'classSessions': [],
+                'gradeLevels': [],
+                'studentGrades': [],
+                'priceRules': [],
+              }),
+              200,
+            );
+          }
+          return http.Response('Not found', 404);
+        });
+
+        final auth = AuthService(
+          httpClient: client,
+          isWeb: true,
+          webBaseUri: Uri.parse('https://yoseikan.com.au/dojo/#oidc_ticket=tkt_${roles.first}'),
+          onClearWebFragment: () {},
+        );
+        final controller = ClubController(
+          repository: InMemoryClubRepository(),
+          authService: auth,
+        );
+        await controller.init();
+
+        await tester.pumpWidget(MainApp(controller: controller));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(expectedScreen), findsOneWidget);
+      }
+
+      await verifyLaunchForRoles(['Member'], MemberPortalScreen);
+      await verifyLaunchForRoles(['Admin'], DashboardScreen);
     });
   });
 }

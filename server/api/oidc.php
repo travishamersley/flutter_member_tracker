@@ -194,22 +194,55 @@ function verifyRs256Jwt(
     return $claims;
 }
 
+function signHmacPayload(array $config, array $payload, bool $includeNonce = false): string
+{
+    if ($includeNonce) {
+        $payload['nonce'] = bin2hex(random_bytes(12));
+    }
+    $payload['iat'] = time();
+    $secret = (string)($config['oidc_state_secret'] ?? 'dojo_oidc_default_secret');
+    $encoded = base64UrlEncode(json_encode($payload));
+    $sig = base64UrlEncode(hash_hmac('sha256', $encoded, $secret, true));
+    return $encoded . '.' . $sig;
+}
+
+function verifySignedHmacPayload(array $config, string $token, int $maxAgeSeconds): ?array
+{
+    $parts = explode('.', $token);
+    if (count($parts) !== 2) {
+        return null;
+    }
+    [$encoded, $sig] = $parts;
+    $secret = (string)($config['oidc_state_secret'] ?? 'dojo_oidc_default_secret');
+    $expectedSig = base64UrlEncode(hash_hmac('sha256', $encoded, $secret, true));
+    if (!hash_equals($expectedSig, $sig)) {
+        return null;
+    }
+    $decoded = json_decode(base64UrlDecode($encoded), true);
+    if (!is_array($decoded)) {
+        return null;
+    }
+    if ((time() - (int)($decoded['iat'] ?? 0)) > $maxAgeSeconds) {
+        return null;
+    }
+    return $decoded;
+}
+
 function buildSignedOidcState(
     array $config,
     string $providerId,
     string $redirectUri = '',
     string $returnTo = ''
 ): string {
-    $secret = (string)($config['oidc_state_secret'] ?? 'dojo_oidc_default_secret');
-    $payload = base64UrlEncode(json_encode([
-        'provider' => $providerId,
-        'redirect_uri' => $redirectUri,
-        'return_to' => $returnTo,
-        'nonce' => bin2hex(random_bytes(12)),
-        'iat' => time(),
-    ]));
-    $sig = base64UrlEncode(hash_hmac('sha256', $payload, $secret, true));
-    return $payload . '.' . $sig;
+    return signHmacPayload(
+        $config,
+        [
+            'provider' => $providerId,
+            'redirect_uri' => $redirectUri,
+            'return_to' => $returnTo,
+        ],
+        true
+    );
 }
 
 function decodeSignedOidcState(
@@ -217,24 +250,11 @@ function decodeSignedOidcState(
     string $state,
     ?string $expectedProvider = null
 ): ?array {
-    $parts = explode('.', $state);
-    if (count($parts) !== 2) {
-        return null;
-    }
-    [$payload, $sig] = $parts;
-    $secret = (string)($config['oidc_state_secret'] ?? 'dojo_oidc_default_secret');
-    $expectedSig = base64UrlEncode(hash_hmac('sha256', $payload, $secret, true));
-    if (!hash_equals($expectedSig, $sig)) {
-        return null;
-    }
-    $decoded = json_decode(base64UrlDecode($payload), true);
-    if (!is_array($decoded)) {
+    $decoded = verifySignedHmacPayload($config, $state, 900);
+    if ($decoded === null) {
         return null;
     }
     if ($expectedProvider !== null && ($decoded['provider'] ?? '') !== $expectedProvider) {
-        return null;
-    }
-    if ((time() - (int)($decoded['iat'] ?? 0)) > 900) {
         return null;
     }
     return $decoded;
@@ -245,13 +265,19 @@ function verifySignedOidcState(array $config, string $state, string $providerId)
     return decodeSignedOidcState($config, $state, $providerId) !== null;
 }
 
-function deriveCurrentOidcEndpointUrl(array $server = []): string
+function extractRequestOriginInfo(array $server = []): array
 {
     $https = (!empty($server['HTTPS']) && $server['HTTPS'] !== 'off')
         || strtolower((string)($server['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
     $scheme = $https ? 'https' : 'http';
     $host = trim((string)($server['HTTP_HOST'] ?? ''));
-    $scriptName = '/' . ltrim((string)($server['SCRIPT_NAME'] ?? 'api/oidc.php'), '/');
+    $scriptName = '/' . ltrim((string)($server['SCRIPT_NAME'] ?? '/api/oidc.php'), '/');
+    return [$scheme, $host, $scriptName];
+}
+
+function deriveCurrentOidcEndpointUrl(array $server = []): string
+{
+    [$scheme, $host, $scriptName] = extractRequestOriginInfo($server);
     if ($host !== '') {
         return $scheme . '://' . $host . $scriptName;
     }
@@ -260,12 +286,8 @@ function deriveCurrentOidcEndpointUrl(array $server = []): string
 
 function deriveSubfolderReturnUrl(?string $requestedReturnTo, array $server = []): string
 {
-    $https = (!empty($server['HTTPS']) && $server['HTTPS'] !== 'off')
-        || strtolower((string)($server['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
-    $scheme = $https ? 'https' : 'http';
-    $host = trim((string)($server['HTTP_HOST'] ?? ''));
+    [$scheme, $host, $scriptName] = extractRequestOriginInfo($server);
 
-    $scriptName = '/' . ltrim((string)($server['SCRIPT_NAME'] ?? '/api/oidc.php'), '/');
     $apiDir = str_replace('\\', '/', dirname($scriptName));
     $appBasePath = str_replace('\\', '/', dirname($apiDir));
     if ($appBasePath === '/' || $appBasePath === '.' || $appBasePath === '\\') {
@@ -275,21 +297,23 @@ function deriveSubfolderReturnUrl(?string $requestedReturnTo, array $server = []
     }
 
     $requested = trim((string)($requestedReturnTo ?? ''));
-    if ($requested !== '') {
+    if ($requested !== '' && !str_starts_with($requested, '//')) {
         $parsed = parse_url($requested);
         if (is_array($parsed)) {
+            $rawScheme = strtolower((string)($parsed['scheme'] ?? ''));
+            $allowedScheme = $rawScheme === '' || in_array($rawScheme, ['http', 'https'], true);
             $reqHost = strtolower((string)($parsed['host'] ?? ''));
             $reqPort = isset($parsed['port']) ? ':' . (int)$parsed['port'] : '';
             $reqAuthority = $reqHost . $reqPort;
             $reqPath = (string)($parsed['path'] ?? '/');
-            $sameHost = $reqHost === '' || ($host !== '' && strcasecmp($reqAuthority, $host) === 0)
-                || ($host !== '' && strcasecmp($reqHost, $host) === 0);
-            if ($sameHost && str_starts_with($reqPath, $appBasePath)) {
-                $reqScheme = strtolower((string)($parsed['scheme'] ?? $scheme));
+            $sameHost = $reqHost === ''
+                || ($host !== '' && (strcasecmp($reqAuthority, $host) === 0 || strcasecmp($reqHost, $host) === 0));
+            if ($allowedScheme && $sameHost && str_starts_with($reqPath, $appBasePath)) {
+                $effectiveScheme = $rawScheme !== '' ? $rawScheme : $scheme;
                 if ($reqHost !== '') {
-                    return $reqScheme . '://' . $reqAuthority . $reqPath;
+                    return $effectiveScheme . '://' . $reqAuthority . $reqPath;
                 }
-                return $reqPath;
+                return ($host !== '' ? "$scheme://$host" : '') . $reqPath;
             }
         }
     }
@@ -298,6 +322,34 @@ function deriveSubfolderReturnUrl(?string $requestedReturnTo, array $server = []
         return $scheme . '://' . $host . $appBasePath;
     }
     return $appBasePath;
+}
+
+function validateMockCallbackUri(string $requestedUri, array $server = []): string
+{
+    $defaultCallback = deriveCurrentOidcEndpointUrl($server) . '?action=callback&provider=dev_mock';
+    $trimmed = trim($requestedUri);
+    if ($trimmed === '' || str_starts_with($trimmed, '//')) {
+        return $defaultCallback;
+    }
+    [, $host, $scriptName] = extractRequestOriginInfo($server);
+    $parsed = parse_url($trimmed);
+    if (!is_array($parsed)) {
+        return $defaultCallback;
+    }
+    $rawScheme = strtolower((string)($parsed['scheme'] ?? ''));
+    if ($rawScheme !== '' && !in_array($rawScheme, ['http', 'https'], true)) {
+        return $defaultCallback;
+    }
+    $reqHost = strtolower((string)($parsed['host'] ?? ''));
+    $reqPort = isset($parsed['port']) ? ':' . (int)$parsed['port'] : '';
+    $reqAuthority = $reqHost . $reqPort;
+    $sameHost = $reqHost === ''
+        || ($host !== '' && (strcasecmp($reqAuthority, $host) === 0 || strcasecmp($reqHost, $host) === 0));
+    $reqPath = (string)($parsed['path'] ?? '');
+    if ($sameHost && $reqPath === $scriptName) {
+        return $trimmed;
+    }
+    return $defaultCallback;
 }
 
 function ensureOidcTicketsTable(PDO $pdo): void
@@ -342,7 +394,7 @@ function consumeOidcTicket(PDO $pdo, string $ticket): ?string
     $pdo->beginTransaction();
     try {
         $stmt = $pdo->prepare(
-            'SELECT user_id FROM oidc_tickets WHERE ticket = :ticket AND expires_at > UTC_TIMESTAMP() LIMIT 1'
+            'SELECT user_id FROM oidc_tickets WHERE ticket = :ticket AND expires_at > UTC_TIMESTAMP() LIMIT 1 FOR UPDATE'
         );
         $stmt->execute([':ticket' => $cleanTicket]);
         $row = $stmt->fetch();
@@ -444,16 +496,15 @@ function ensureMemberRoleAssigned(PDO $pdo, string $userId): void
 
 function buildSignedMockGrant(array $config, string $email, string $displayName, string $subject): string
 {
-    $secret = (string)($config['oidc_state_secret'] ?? 'dojo_oidc_default_secret');
-    $payload = base64UrlEncode(json_encode([
-        'sub' => $subject,
-        'email' => $email,
-        'email_verified' => true,
-        'name' => $displayName,
-        'iat' => time(),
-    ]));
-    $sig = base64UrlEncode(hash_hmac('sha256', $payload, $secret, true));
-    return 'mock:' . $payload . '.' . $sig;
+    return 'mock:' . signHmacPayload(
+        $config,
+        [
+            'sub' => $subject,
+            'email' => $email,
+            'email_verified' => true,
+            'name' => $displayName,
+        ]
+    );
 }
 
 function verifySignedMockGrant(array $config, string $code): array
@@ -461,22 +512,25 @@ function verifySignedMockGrant(array $config, string $code): array
     if (!str_starts_with($code, 'mock:')) {
         throw new RuntimeException('Invalid dev_mock grant code.');
     }
-    $token = substr($code, 5);
-    $parts = explode('.', $token);
-    if (count($parts) !== 2) {
-        throw new RuntimeException('Malformed dev_mock grant.');
-    }
-    [$payload, $sig] = $parts;
-    $secret = (string)($config['oidc_state_secret'] ?? 'dojo_oidc_default_secret');
-    $expected = base64UrlEncode(hash_hmac('sha256', $payload, $secret, true));
-    if (!hash_equals($expected, $sig)) {
-        throw new RuntimeException('Invalid dev_mock signature.');
-    }
-    $claims = json_decode(base64UrlDecode($payload), true);
-    if (!is_array($claims) || (time() - (int)($claims['iat'] ?? 0)) > 600) {
-        throw new RuntimeException('Expired dev_mock grant.');
+    $claims = verifySignedHmacPayload($config, substr($code, 5), 600);
+    if ($claims === null) {
+        throw new RuntimeException('Invalid or expired dev_mock grant.');
     }
     return $claims;
+}
+
+function buildAuthSessionResponse(PDO $pdo, array $config, string $userId): array
+{
+    $ttl = (int)($config['session_ttl_seconds'] ?? 2592000);
+    $token = issueSessionToken($pdo, $userId, $ttl);
+    $userAccount = fetchUserAccount($pdo, $userId);
+    return [
+        'status' => 200,
+        'body' => [
+            'token' => $token,
+            'user' => $userAccount,
+        ],
+    ];
 }
 
 function exchangeOidcClaimsFromParams(
@@ -673,9 +727,9 @@ function handleOidcRequest(
                 'body' => ['error' => 'Unsupported or disabled OIDC provider.'],
             ];
         }
-        $state = buildSignedOidcState($config, $providerId, $redirectUri, $returnTo);
-
         if (!empty($providerCfg['is_mock'])) {
+            $safeRedirect = validateMockCallbackUri($redirectUri, $server);
+            $state = buildSignedOidcState($config, $providerId, $safeRedirect, $returnTo);
             $mockEndpoint = deriveCurrentOidcEndpointUrl($server);
             $sep = str_contains($mockEndpoint, '?') ? '&' : '?';
             return [
@@ -685,12 +739,13 @@ function handleOidcRequest(
                     'state' => $state,
                     'authorizeUrl' => $mockEndpoint . $sep . http_build_query([
                         'action' => 'mock_login',
-                        'redirect_uri' => $redirectUri,
                         'state' => $state,
                     ]),
                 ],
             ];
         }
+
+        $state = buildSignedOidcState($config, $providerId, $redirectUri, $returnTo);
 
         $authParams = [
             'client_id' => (string)($providerCfg['client_id'] ?? ''),
@@ -730,7 +785,10 @@ function handleOidcRequest(
                 'body' => ['error' => 'Invalid or expired simulator state.'],
             ];
         }
-        $redirectUri = trim((string)($statePayload['redirect_uri'] ?? ($query['redirect_uri'] ?? '')));
+        $redirectUri = validateMockCallbackUri(
+            (string)($statePayload['redirect_uri'] ?? ($query['redirect_uri'] ?? '')),
+            $server
+        );
         $customEmail = trim((string)($query['email'] ?? ''));
         if ($customEmail !== '') {
             $displayName = trim((string)($query['name'] ?? $customEmail));
@@ -849,16 +907,7 @@ HTML;
                 'body' => ['error' => 'Invalid or expired OIDC sign-in ticket.'],
             ];
         }
-        $ttl = (int)($config['session_ttl_seconds'] ?? 2592000);
-        $token = issueSessionToken($pdo, $userId, $ttl);
-        $userAccount = fetchUserAccount($pdo, $userId);
-        return [
-            'status' => 200,
-            'body' => [
-                'token' => $token,
-                'user' => $userAccount,
-            ],
-        ];
+        return buildAuthSessionResponse($pdo, $config, $userId);
     }
 
     if ($upperMethod === 'POST') {
@@ -890,17 +939,7 @@ HTML;
             ];
         }
 
-        $ttl = (int)($config['session_ttl_seconds'] ?? 2592000);
-        $token = issueSessionToken($pdo, $userId, $ttl);
-        $userAccount = fetchUserAccount($pdo, $userId);
-
-        return [
-            'status' => 200,
-            'body' => [
-                'token' => $token,
-                'user' => $userAccount,
-            ],
-        ];
+        return buildAuthSessionResponse($pdo, $config, $userId);
     }
 
     return [

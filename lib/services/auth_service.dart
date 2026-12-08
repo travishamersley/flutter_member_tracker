@@ -261,10 +261,14 @@ class AuthService extends ChangeNotifier {
       // SharedPreferences may not be initialized in pure unit tests without a mock; safe to ignore
     }
 
-    if (storedUrl != null && storedUrl.isNotEmpty) {
+    if (_isWeb) {
+      if (_serverUrl.isEmpty) {
+        _serverUrl = defaultWebServerUrlForBase(_webBaseUri);
+      }
+    } else if (storedUrl != null && storedUrl.isNotEmpty) {
       _serverUrl = _normalizeServerUrl(storedUrl);
     } else {
-      _serverUrl = _isWeb ? defaultWebServerUrlForBase(_webBaseUri) : '';
+      _serverUrl = '';
     }
 
     if (storedToken != null &&
@@ -497,8 +501,25 @@ class AuthService extends ChangeNotifier {
     }
   }
 
-  void navigateWebToUrl(String url) {
-    _webUrlNavigator(url);
+  Future<void> startWebOidcRedirect(String providerId) async {
+    final oidcEndpoint = buildEndpointUri('oidc.php');
+    final callbackUri = oidcEndpoint.replace(
+      queryParameters: {
+        ...oidcEndpoint.queryParameters,
+        'action': 'callback',
+        'provider': providerId,
+      },
+    );
+    final returnTo =
+        (_webBaseUri.scheme == 'http' || _webBaseUri.scheme == 'https')
+        ? _webBaseUri.replace(query: null, fragment: null).toString()
+        : null;
+    final authUri = await buildOidcAuthorizeUrl(
+      provider: providerId,
+      redirectUri: callbackUri.toString(),
+      returnTo: returnTo,
+    );
+    _webUrlNavigator(authUri.toString());
   }
 
   Future<UserAccount?> consumeWebOidcFragmentIfPresent() async {

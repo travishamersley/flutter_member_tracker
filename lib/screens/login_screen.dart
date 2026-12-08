@@ -30,7 +30,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   bool _isSubmitting = false;
   bool _isLoadingProviders = false;
-  bool _staffFormExpanded = false;
+  bool _adminFormExpanded = false;
   String? _errorMessage;
   List<OidcProviderInfo> _oidcProviders = [];
   Timer? _oidcDebounceTimer;
@@ -117,24 +117,7 @@ class _LoginScreenState extends State<LoginScreen> {
       }
 
       if (widget.authService.isWeb) {
-        final oidcEndpoint = widget.authService.buildEndpointUri('oidc.php');
-        final callbackUri = oidcEndpoint.replace(
-          queryParameters: {
-            ...oidcEndpoint.queryParameters,
-            'action': 'callback',
-            'provider': provider.id,
-          },
-        );
-        final webBase = widget.authService.webBaseUri;
-        final returnTo = (webBase.scheme == 'http' || webBase.scheme == 'https')
-            ? webBase.replace(query: null, fragment: null).toString()
-            : null;
-        final authUri = await widget.authService.buildOidcAuthorizeUrl(
-          provider: provider.id,
-          redirectUri: callbackUri.toString(),
-          returnTo: returnTo,
-        );
-        widget.authService.navigateWebToUrl(authUri.toString());
+        await widget.authService.startWebOidcRedirect(provider.id);
         return;
       }
 
@@ -342,7 +325,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   List<Widget> _buildWebLandingBody() {
-    final showStaffForm = _staffFormExpanded || _oidcProviders.isEmpty;
+    final showAdminForm = _adminFormExpanded || _oidcProviders.isEmpty;
     return [
       Card(
         elevation: 2,
@@ -386,27 +369,27 @@ class _LoginScreenState extends State<LoginScreen> {
           ],
           const SizedBox(height: 8),
           TextButton.icon(
-            key: const Key('login_staff_toggle_button'),
+            key: const Key('login_admin_toggle_button'),
             onPressed: () {
-              setState(() => _staffFormExpanded = !_staffFormExpanded);
+              setState(() => _adminFormExpanded = !_adminFormExpanded);
             },
             icon: Icon(
-              _staffFormExpanded ? Icons.expand_less : Icons.admin_panel_settings_outlined,
+              _adminFormExpanded ? Icons.expand_less : Icons.admin_panel_settings_outlined,
             ),
             label: Text(
-              _staffFormExpanded
-                  ? 'Hide Admin / Staff Sign In'
-                  : 'Admin / Staff Password Sign In',
+              _adminFormExpanded
+                  ? 'Hide Admin Sign In'
+                  : 'Admin Password Sign In',
             ),
           ),
         ] else ...[
           const Text(
-            'Sign in with your Admin or Staff credentials:',
+            'Sign in with your Admin credentials:',
             textAlign: TextAlign.center,
             style: TextStyle(fontWeight: FontWeight.w500),
           ),
         ],
-        if (showStaffForm) ...[
+        if (showAdminForm) ...[
           const SizedBox(height: 12),
           ..._buildPasswordSignInFields(),
         ],

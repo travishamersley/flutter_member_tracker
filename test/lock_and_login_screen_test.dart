@@ -123,12 +123,12 @@ void main() {
         expect(find.byKey(const Key('login_oidc_button_google')), findsOneWidget);
         expect(find.byKey(const Key('login_oidc_button_apple')), findsOneWidget);
 
-        // Admin/Staff form starts collapsed behind toggle
+        // Admin form starts collapsed behind toggle
         expect(find.byKey(const Key('login_username_field')), findsNothing);
         expect(find.byKey(const Key('login_password_field')), findsNothing);
-        expect(find.byKey(const Key('login_staff_toggle_button')), findsOneWidget);
+        expect(find.byKey(const Key('login_admin_toggle_button')), findsOneWidget);
 
-        await tester.tap(find.byKey(const Key('login_staff_toggle_button')));
+        await tester.tap(find.byKey(const Key('login_admin_toggle_button')));
         await tester.pumpAndSettle();
 
         expect(find.byKey(const Key('login_username_field')), findsOneWidget);
