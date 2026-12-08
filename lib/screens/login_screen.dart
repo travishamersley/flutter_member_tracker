@@ -29,6 +29,8 @@ class _LoginScreenState extends State<LoginScreen> {
   final TextEditingController _passwordController = TextEditingController();
 
   bool _isSubmitting = false;
+  bool _isLoadingProviders = false;
+  bool _staffFormExpanded = false;
   String? _errorMessage;
   List<OidcProviderInfo> _oidcProviders = [];
   Timer? _oidcDebounceTimer;
@@ -44,8 +46,10 @@ class _LoginScreenState extends State<LoginScreen> {
                 )
               : '');
     _serverUrlController = TextEditingController(text: initialUrl);
-    _serverUrlController.addListener(_onServerUrlChanged);
-    if (initialUrl.isNotEmpty) {
+    if (!widget.authService.isWeb) {
+      _serverUrlController.addListener(_onServerUrlChanged);
+    }
+    if (initialUrl.isNotEmpty || widget.authService.isWeb) {
       _loadOidcProviders();
     }
   }
@@ -59,25 +63,34 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _loadOidcProviders() async {
+    final isWeb = widget.authService.isWeb;
     final url = _serverUrlController.text.trim();
-    if (url.isEmpty) {
+    if (!isWeb && url.isEmpty) {
       if (mounted && _oidcProviders.isNotEmpty) {
         setState(() => _oidcProviders = []);
       }
       return;
     }
+    if (mounted) {
+      setState(() => _isLoadingProviders = true);
+    }
     final providers = await widget.authService.fetchOidcProviders(
-      serverUrl: url,
+      serverUrl: isWeb ? null : url,
     );
     if (mounted) {
-      setState(() => _oidcProviders = providers);
+      setState(() {
+        _oidcProviders = providers;
+        _isLoadingProviders = false;
+      });
     }
   }
 
   @override
   void dispose() {
     _oidcDebounceTimer?.cancel();
-    _serverUrlController.removeListener(_onServerUrlChanged);
+    if (!widget.authService.isWeb) {
+      _serverUrlController.removeListener(_onServerUrlChanged);
+    }
     _serverUrlController.dispose();
     _usernameController.dispose();
     _passwordController.dispose();
@@ -193,7 +206,7 @@ class _LoginScreenState extends State<LoginScreen> {
       await widget.authService.login(
         username: _usernameController.text,
         password: _passwordController.text,
-        serverUrl: _serverUrlController.text,
+        serverUrl: widget.authService.isWeb ? null : _serverUrlController.text,
       );
       if (mounted) {
         widget.onSignedIn?.call();
@@ -219,149 +232,252 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
+  List<Widget> _buildPasswordSignInFields() {
+    return [
+      TextField(
+        key: const Key('login_username_field'),
+        controller: _usernameController,
+        decoration: const InputDecoration(
+          labelText: 'Username or Email',
+          prefixIcon: Icon(Icons.person_outline),
+          border: OutlineInputBorder(),
+          isDense: true,
+        ),
+      ),
+      const SizedBox(height: 12),
+      TextField(
+        key: const Key('login_password_field'),
+        controller: _passwordController,
+        obscureText: true,
+        decoration: const InputDecoration(
+          labelText: 'Password',
+          prefixIcon: Icon(Icons.lock_outline),
+          border: OutlineInputBorder(),
+          isDense: true,
+        ),
+        onSubmitted: (_) => _submitLogin(),
+      ),
+      const SizedBox(height: 16),
+      SizedBox(
+        height: 44,
+        child: ElevatedButton.icon(
+          key: const Key('login_submit_button'),
+          onPressed: _isSubmitting ? null : _submitLogin,
+          icon: _isSubmitting
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.login),
+          label: const Text('Sign In'),
+        ),
+      ),
+    ];
+  }
+
+  Widget _buildErrorBanner() {
+    if (_errorMessage == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: Colors.red.shade100,
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Text(
+          _errorMessage!,
+          style: TextStyle(color: Colors.red.shade900),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOidcActionButton(OidcProviderInfo provider, {bool primary = false}) {
+    if (primary) {
+      return SizedBox(
+        height: 46,
+        child: ElevatedButton.icon(
+          key: Key('login_oidc_button_${provider.id}'),
+          onPressed: _isSubmitting ? null : () => _handleOidcSignIn(provider),
+          icon: const Icon(Icons.verified_user_outlined),
+          label: Text('Continue with ${provider.label}'),
+        ),
+      );
+    }
+    return OutlinedButton.icon(
+      key: Key('login_oidc_button_${provider.id}'),
+      onPressed: _isSubmitting ? null : () => _handleOidcSignIn(provider),
+      icon: const Icon(Icons.verified_user_outlined),
+      label: Text('Continue with ${provider.label}'),
+    );
+  }
+
+  List<Widget> _buildWebLandingBody() {
+    final showStaffForm = _staffFormExpanded || _oidcProviders.isEmpty;
+    return [
+      Card(
+        elevation: 2,
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            children: const [
+              Icon(
+                Icons.sports_martial_arts,
+                size: 52,
+                color: Colors.blueAccent,
+              ),
+              SizedBox(height: 12),
+              Text(
+                'Dojo Manager — Yoseikan Budo',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+              ),
+              SizedBox(height: 8),
+              Text(
+                'Online Member Portal & Club Administration. Sign in to view '
+                'belt gradings, class attendance, family balances, and consent waivers.',
+                textAlign: TextAlign.center,
+              ),
+            ],
+          ),
+        ),
+      ),
+      const SizedBox(height: 16),
+      _buildErrorBanner(),
+      if (_isLoadingProviders)
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 20),
+          child: Center(child: CircularProgressIndicator()),
+        )
+      else ...[
+        if (_oidcProviders.isNotEmpty) ...[
+          for (final provider in _oidcProviders) ...[
+            _buildOidcActionButton(provider, primary: true),
+            const SizedBox(height: 10),
+          ],
+          const SizedBox(height: 8),
+          TextButton.icon(
+            key: const Key('login_staff_toggle_button'),
+            onPressed: () {
+              setState(() => _staffFormExpanded = !_staffFormExpanded);
+            },
+            icon: Icon(
+              _staffFormExpanded ? Icons.expand_less : Icons.admin_panel_settings_outlined,
+            ),
+            label: Text(
+              _staffFormExpanded
+                  ? 'Hide Admin / Staff Sign In'
+                  : 'Admin / Staff Password Sign In',
+            ),
+          ),
+        ] else ...[
+          const Text(
+            'Sign in with your Admin or Staff credentials:',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontWeight: FontWeight.w500),
+          ),
+        ],
+        if (showStaffForm) ...[
+          const SizedBox(height: 12),
+          ..._buildPasswordSignInFields(),
+        ],
+      ],
+    ];
+  }
+
+  List<Widget> _buildNativeLoginBody() {
+    return [
+      const Icon(
+        Icons.security,
+        size: 48,
+        color: Colors.blueAccent,
+      ),
+      const SizedBox(height: 8),
+      const Text(
+        'Dojo Manager Sign In',
+        textAlign: TextAlign.center,
+        style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+      ),
+      const SizedBox(height: 4),
+      const Text(
+        'Configure your club server URL and sign in with your User Account.',
+        textAlign: TextAlign.center,
+      ),
+      const SizedBox(height: 12),
+      _buildErrorBanner(),
+      TextField(
+        key: const Key('login_server_url_field'),
+        controller: _serverUrlController,
+        decoration: InputDecoration(
+          labelText: 'Server URL',
+          hintText: 'https://your-club.example.com/dojo/api',
+          prefixIcon: const Icon(Icons.cloud_outlined),
+          suffixIcon: IconButton(
+            key: const Key('login_refresh_providers_button'),
+            tooltip: 'Load SSO providers',
+            icon: const Icon(Icons.refresh),
+            onPressed: _loadOidcProviders,
+          ),
+          border: const OutlineInputBorder(),
+          isDense: true,
+        ),
+        keyboardType: TextInputType.url,
+        onSubmitted: (_) => _loadOidcProviders(),
+      ),
+      const SizedBox(height: 12),
+      ..._buildPasswordSignInFields(),
+      if (_oidcProviders.isNotEmpty) ...[
+        const SizedBox(height: 16),
+        const Row(
+          children: [
+            Expanded(child: Divider()),
+            Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12),
+              child: Text('Or continue with'),
+            ),
+            Expanded(child: Divider()),
+          ],
+        ),
+        const SizedBox(height: 12),
+        for (final provider in _oidcProviders) ...[
+          _buildOidcActionButton(provider),
+          const SizedBox(height: 8),
+        ],
+      ],
+      if (widget.onUseStandaloneMode != null) ...[
+        const SizedBox(height: 8),
+        TextButton.icon(
+          key: const Key('login_standalone_mode_button'),
+          onPressed: _isSubmitting ? null : widget.onUseStandaloneMode,
+          icon: const Icon(Icons.offline_bolt_outlined),
+          label: const Text('Use Standalone Local Admin Mode'),
+        ),
+      ],
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
+    final isWeb = widget.authService.isWeb;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Sign In & Server Settings'),
+        title: Text(
+          isWeb
+              ? 'Yoseikan Budo — Member Portal'
+              : 'Sign In & Server Settings',
+        ),
       ),
       body: Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(16.0),
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
+            constraints: BoxConstraints(maxWidth: isWeb ? 460 : 420),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Icon(
-                  Icons.security,
-                  size: 48,
-                  color: Colors.blueAccent,
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Dojo Manager Sign In',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 4),
-                const Text(
-                  'Configure your club server URL and sign in with your User Account.',
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 12),
-                if (_errorMessage != null) ...[
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: Colors.red.shade100,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      _errorMessage!,
-                      style: TextStyle(color: Colors.red.shade900),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                ],
-                TextField(
-                  key: const Key('login_server_url_field'),
-                  controller: _serverUrlController,
-                  decoration: InputDecoration(
-                    labelText: 'Server URL',
-                    hintText: 'https://your-club.example.com/api',
-                    prefixIcon: const Icon(Icons.cloud_outlined),
-                    suffixIcon: IconButton(
-                      key: const Key('login_refresh_providers_button'),
-                      tooltip: 'Load SSO providers',
-                      icon: const Icon(Icons.refresh),
-                      onPressed: _loadOidcProviders,
-                    ),
-                    border: const OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  keyboardType: TextInputType.url,
-                  onSubmitted: (_) => _loadOidcProviders(),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  key: const Key('login_username_field'),
-                  controller: _usernameController,
-                  decoration: const InputDecoration(
-                    labelText: 'Username or Email',
-                    prefixIcon: Icon(Icons.person_outline),
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  key: const Key('login_password_field'),
-                  controller: _passwordController,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Password',
-                    prefixIcon: Icon(Icons.lock_outline),
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  onSubmitted: (_) => _submitLogin(),
-                ),
-                const SizedBox(height: 16),
-                SizedBox(
-                  height: 44,
-                  child: ElevatedButton.icon(
-                    key: const Key('login_submit_button'),
-                    onPressed: _isSubmitting ? null : _submitLogin,
-                    icon: _isSubmitting
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.login),
-                    label: const Text('Sign In'),
-                  ),
-                ),
-                if (_oidcProviders.isNotEmpty) ...[
-                  const SizedBox(height: 16),
-                  const Row(
-                    children: [
-                      Expanded(child: Divider()),
-                      Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 12),
-                        child: Text('Or continue with'),
-                      ),
-                      Expanded(child: Divider()),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  for (final provider in _oidcProviders) ...[
-                    OutlinedButton.icon(
-                      key: Key('login_oidc_button_${provider.id}'),
-                      onPressed: _isSubmitting
-                          ? null
-                          : () => _handleOidcSignIn(provider),
-                      icon: const Icon(Icons.verified_user_outlined),
-                      label: Text('Continue with ${provider.label}'),
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-                ],
-                if (!widget.authService.isWeb &&
-                    widget.onUseStandaloneMode != null) ...[
-                  const SizedBox(height: 8),
-                  TextButton.icon(
-                    key: const Key('login_standalone_mode_button'),
-                    onPressed: _isSubmitting
-                        ? null
-                        : widget.onUseStandaloneMode,
-                    icon: const Icon(Icons.offline_bolt_outlined),
-                    label: const Text('Use Standalone Local Admin Mode'),
-                  ),
-                ],
-              ],
+              children: isWeb ? _buildWebLandingBody() : _buildNativeLoginBody(),
             ),
           ),
         ),

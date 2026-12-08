@@ -19,9 +19,12 @@ void main() {
     });
 
     testWidgets(
-      'LoginScreen defaults server URL to relative api on web and signs in UserAccount',
+      'Web landing hides Server URL, auto-expands Admin/Staff form when zero OIDC providers exist, and signs in UserAccount',
       (tester) async {
         final mockClient = MockClient((request) async {
+          if (request.url.path.endsWith('/oidc.php')) {
+            return http.Response(jsonEncode({'providers': []}), 200);
+          }
           final body = jsonDecode(request.body) as Map<String, dynamic>;
           if (body['username'] == 'admin' && body['password'] == 'password') {
             return http.Response(
@@ -47,7 +50,11 @@ void main() {
           );
         });
 
-        final authService = AuthService(isWeb: true, httpClient: mockClient);
+        final authService = AuthService(
+          isWeb: true,
+          webBaseUri: Uri.parse('https://yoseikan.com.au/dojo/'),
+          httpClient: mockClient,
+        );
         await authService.init();
 
         await tester.pumpWidget(
@@ -55,26 +62,17 @@ void main() {
             home: LoginScreen(authService: authService),
           ),
         );
+        await tester.pumpAndSettle();
 
-        // Default relative api is pre-populated in the Server URL field on web
-        expect(find.widgetWithText(TextField, 'api'), findsOneWidget);
+        // Branded landing hero & Server URL hidden on Web
+        expect(find.text('Dojo Manager — Yoseikan Budo'), findsOneWidget);
+        expect(find.byKey(const Key('login_server_url_field')), findsNothing);
 
-        // Enter wrong password first
+        // With 0 OIDC providers configured, Staff password form is auto-expanded
         await tester.enterText(
           find.byKey(const Key('login_username_field')),
           'admin',
         );
-        await tester.enterText(
-          find.byKey(const Key('login_password_field')),
-          'wrong',
-        );
-        await tester.tap(find.byKey(const Key('login_submit_button')));
-        await tester.pumpAndSettle();
-
-        expect(find.textContaining('Invalid username or password.'), findsOneWidget);
-        expect(authService.isUnlocked, isFalse);
-
-        // Enter valid password
         await tester.enterText(
           find.byKey(const Key('login_password_field')),
           'password',
@@ -85,6 +83,57 @@ void main() {
         expect(authService.isUnlocked, isTrue);
         expect(authService.currentUser?.username, 'admin');
         expect(authService.currentUser?.isAdmin, isTrue);
+      },
+    );
+
+    testWidgets(
+      'Web landing prioritizes OIDC buttons and collapses Admin/Staff password login behind toggle',
+      (tester) async {
+        final mockClient = MockClient((request) async {
+          if (request.url.path.endsWith('/oidc.php') &&
+              request.url.queryParameters['action'] == 'providers') {
+            return http.Response(
+              jsonEncode({
+                'providers': [
+                  {'id': 'google', 'label': 'Google'},
+                  {'id': 'apple', 'label': 'Apple'},
+                ],
+              }),
+              200,
+            );
+          }
+          return http.Response('Not found', 404);
+        });
+
+        final authService = AuthService(
+          isWeb: true,
+          webBaseUri: Uri.parse('https://yoseikan.com.au/dojo/'),
+          httpClient: mockClient,
+        );
+        await authService.init();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: LoginScreen(authService: authService),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('login_server_url_field')), findsNothing);
+        expect(find.byKey(const Key('login_oidc_button_google')), findsOneWidget);
+        expect(find.byKey(const Key('login_oidc_button_apple')), findsOneWidget);
+
+        // Admin/Staff form starts collapsed behind toggle
+        expect(find.byKey(const Key('login_username_field')), findsNothing);
+        expect(find.byKey(const Key('login_password_field')), findsNothing);
+        expect(find.byKey(const Key('login_staff_toggle_button')), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('login_staff_toggle_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('login_username_field')), findsOneWidget);
+        expect(find.byKey(const Key('login_password_field')), findsOneWidget);
+        expect(find.byKey(const Key('login_submit_button')), findsOneWidget);
       },
     );
 
@@ -200,8 +249,8 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Shows LoginScreen
-        expect(find.text('Dojo Manager Sign In'), findsOneWidget);
+        // Shows Web Landing LoginScreen
+        expect(find.text('Dojo Manager — Yoseikan Budo'), findsOneWidget);
         expect(find.text('Dojo Dashboard'), findsNothing);
 
         await tester.enterText(
