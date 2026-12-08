@@ -33,7 +33,8 @@ services:
       DOJO_DB_USER: ${DOJO_DB_USER:-dojo_user}
       DOJO_DB_PASS: ${DOJO_DB_PASS:-change_me}
     volumes:
-      - ./server:/var/www/html:ro,z
+      - ./server:/var/www/dojo-server:ro,z
+      - ./build/web:/var/www/dojo-web:ro,z
 
 volumes:
   dojo_db_data:

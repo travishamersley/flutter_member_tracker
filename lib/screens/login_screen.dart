@@ -38,7 +38,11 @@ class _LoginScreenState extends State<LoginScreen> {
     super.initState();
     final initialUrl = widget.authService.serverUrl.isNotEmpty
         ? widget.authService.serverUrl
-        : (widget.authService.isWeb ? '/api' : '');
+        : (widget.authService.isWeb
+              ? AuthService.defaultWebServerUrlForBase(
+                  widget.authService.webBaseUri,
+                )
+              : '');
     _serverUrlController = TextEditingController(text: initialUrl);
     _serverUrlController.addListener(_onServerUrlChanged);
     if (initialUrl.isNotEmpty) {

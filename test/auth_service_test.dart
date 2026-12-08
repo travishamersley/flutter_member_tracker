@@ -14,12 +14,40 @@ void main() {
     });
 
     test(
-      'serverUrl defaults to /api on Flutter Web and empty string on native, and persists configured URL',
+      'serverUrl resolves subfolder-relative API on Flutter Web and empty string on native, and persists configured URL',
       () async {
         final webAuth = AuthService(isWeb: true);
         await webAuth.init();
-        expect(webAuth.serverUrl, '/api');
+        expect(webAuth.serverUrl, 'api');
         expect(webAuth.hasServerUrl, isTrue);
+
+        final subfolderWebAuth = AuthService(
+          isWeb: true,
+          webBaseUri: Uri.parse('https://yoseikan.com.au/dojo/'),
+        );
+        await subfolderWebAuth.init();
+        expect(subfolderWebAuth.serverUrl, 'https://yoseikan.com.au/dojo/api');
+        expect(
+          subfolderWebAuth.buildEndpointUri('sync.php').toString(),
+          'https://yoseikan.com.au/dojo/api/sync.php',
+        );
+
+        final noTrailingSlashWebAuth = AuthService(
+          isWeb: true,
+          webBaseUri: Uri.parse('https://yoseikan.com.au/dojo'),
+        );
+        await noTrailingSlashWebAuth.init();
+        expect(
+          noTrailingSlashWebAuth.serverUrl,
+          'https://yoseikan.com.au/dojo/api',
+        );
+
+        final rootWebAuth = AuthService(
+          isWeb: true,
+          webBaseUri: Uri.parse('https://yoseikan.com.au/'),
+        );
+        await rootWebAuth.init();
+        expect(rootWebAuth.serverUrl, 'https://yoseikan.com.au/api');
 
         final nativeAuth = AuthService(isWeb: false);
         await nativeAuth.init();

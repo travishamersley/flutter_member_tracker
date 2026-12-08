@@ -53,6 +53,8 @@ app.*.map.json
 /grade_levels.json
 /student_grades.json
 
-# Local PHP backend secrets/config
+# Local PHP backend secrets/config and deploy bundles
 /server/config.php
+/dojo_config.php
+/dist/
 .env

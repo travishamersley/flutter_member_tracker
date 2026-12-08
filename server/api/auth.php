@@ -27,12 +27,22 @@ declare(strict_types=1);
 
 function loadAppConfig(): array
 {
-    $configPath = __DIR__ . '/../config.php';
-    $examplePath = __DIR__ . '/../config.example.php';
-    if (is_file($configPath)) {
-        return require $configPath;
+    $envConfigPath = getenv('DOJO_CONFIG_PATH');
+    $candidates = [];
+    if (is_string($envConfigPath) && $envConfigPath !== '') {
+        $candidates[] = $envConfigPath;
     }
-    return require $examplePath;
+    $candidates[] = dirname(__DIR__, 3) . '/dojo_config.php';
+    $candidates[] = dirname(__DIR__, 2) . '/dojo_config.php';
+    $candidates[] = __DIR__ . '/../config.php';
+    $candidates[] = __DIR__ . '/../config.example.php';
+
+    foreach ($candidates as $path) {
+        if (is_file($path)) {
+            return require $path;
+        }
+    }
+    return [];
 }
 
 function getPdoConnection(?array $config = null): PDO

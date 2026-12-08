@@ -1,11 +1,11 @@
 {
-    "name": "membership_tracker",
-    "short_name": "membership_tracker",
+    "name": "Dojo Manager — Yoseikan Budo",
+    "short_name": "Dojo Manager",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "description": "Yoseikan Budo Member Portal and Club Administration.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

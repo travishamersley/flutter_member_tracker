@@ -19,7 +19,7 @@ void main() {
     });
 
     testWidgets(
-      'LoginScreen defaults server URL to /api on web and signs in UserAccount',
+      'LoginScreen defaults server URL to relative api on web and signs in UserAccount',
       (tester) async {
         final mockClient = MockClient((request) async {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
@@ -56,8 +56,8 @@ void main() {
           ),
         );
 
-        // Default /api is pre-populated in the Server URL field on web
-        expect(find.widgetWithText(TextField, '/api'), findsOneWidget);
+        // Default relative api is pre-populated in the Server URL field on web
+        expect(find.widgetWithText(TextField, 'api'), findsOneWidget);
 
         // Enter wrong password first
         await tester.enterText(

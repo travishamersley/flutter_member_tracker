@@ -144,6 +144,7 @@ class AuthService extends ChangeNotifier {
   static const String cachedUserPrefsKey = 'auth_cached_user';
 
   final bool _isWeb;
+  final Uri _webBaseUri;
   final http.Client _httpClient;
   final BiometricAuthenticator _biometricAuthenticator;
 
@@ -156,10 +157,12 @@ class AuthService extends ChangeNotifier {
 
   AuthService({
     bool? isWeb,
+    Uri? webBaseUri,
     http.Client? httpClient,
     BiometricAuthenticator? biometricAuthenticator,
     LocalAuthentication? localAuth,
   }) : _isWeb = isWeb ?? kIsWeb,
+       _webBaseUri = webBaseUri ?? Uri.base,
        _httpClient = httpClient ?? http.Client(),
        _biometricAuthenticator =
            biometricAuthenticator ??
@@ -209,6 +212,33 @@ class AuthService extends ChangeNotifier {
     return trimmed;
   }
 
+  static String defaultWebServerUrlForBase(Uri baseUri) {
+    if (baseUri.scheme == 'http' || baseUri.scheme == 'https') {
+      var dirPath = baseUri.path;
+      if (dirPath.isEmpty) {
+        dirPath = '/';
+      } else if (!dirPath.endsWith('/')) {
+        final lastSegment = dirPath.split('/').last;
+        if (lastSegment.contains('.')) {
+          final idx = dirPath.lastIndexOf('/');
+          dirPath = idx >= 0 ? dirPath.substring(0, idx + 1) : '/';
+        } else {
+          dirPath = '$dirPath/';
+        }
+      }
+      return Uri(
+        scheme: baseUri.scheme,
+        userInfo: baseUri.userInfo.isEmpty ? null : baseUri.userInfo,
+        host: baseUri.host,
+        port: baseUri.hasPort ? baseUri.port : null,
+        path: '${dirPath}api',
+      ).toString();
+    }
+    return 'api';
+  }
+
+  Uri get webBaseUri => _webBaseUri;
+
   Future<void> init() async {
     String? storedUrl;
     String? storedToken;
@@ -222,10 +252,10 @@ class AuthService extends ChangeNotifier {
       // SharedPreferences may not be initialized in pure unit tests without a mock; safe to ignore
     }
 
-    if (storedUrl != null) {
+    if (storedUrl != null && storedUrl.isNotEmpty) {
       _serverUrl = _normalizeServerUrl(storedUrl);
     } else {
-      _serverUrl = _isWeb ? '/api' : '';
+      _serverUrl = _isWeb ? defaultWebServerUrlForBase(_webBaseUri) : '';
     }
 
     if (storedToken != null &&
@@ -333,7 +363,9 @@ class AuthService extends ChangeNotifier {
   }
 
   Uri buildEndpointUri(String endpoint) {
-    final base = _serverUrl.isNotEmpty ? _serverUrl : (_isWeb ? '/api' : '');
+    final base = _serverUrl.isNotEmpty
+        ? _serverUrl
+        : (_isWeb ? defaultWebServerUrlForBase(_webBaseUri) : '');
     if (base.isEmpty) {
       throw const AuthException('Server URL is not configured.');
     }
