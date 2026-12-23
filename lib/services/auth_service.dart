@@ -157,7 +157,8 @@ class AuthService extends ChangeNotifier {
   final WebUrlNavigator _webUrlNavigator;
   final WebFragmentClearer _webFragmentClearer;
   final AuthBackend? _authBackend;
-  StreamSubscription<AuthSessionSnapshot?>? _sessionSubscription;
+  StreamSubscription<AuthStateChange>? _sessionSubscription;
+  int _sessionEpoch = 0;
 
   String _serverUrl = '';
   String? _bearerToken;
@@ -165,6 +166,8 @@ class AuthService extends ChangeNotifier {
   bool _isUnlocked = false;
   bool _isStandaloneMode = false;
   bool _requiresMfaVerification = false;
+  bool _mfaFactorsLoadFailed = false;
+  String? _loadedFactorsForUserId;
   List<VerifiedTotpFactor> _verifiedTotpFactors = const [];
   String? lastError;
 
@@ -234,8 +237,11 @@ class AuthService extends ChangeNotifier {
   bool get isUnlocked => _isUnlocked;
   bool get isStandaloneMode => _isStandaloneMode;
   bool get requiresMfaVerification => _requiresMfaVerification;
+  bool get mfaFactorsLoadFailed => _mfaFactorsLoadFailed;
   bool get requiresMfaEnrollment =>
-      _requiresMfaVerification && _verifiedTotpFactors.isEmpty;
+      _requiresMfaVerification &&
+      !_mfaFactorsLoadFailed &&
+      _verifiedTotpFactors.isEmpty;
   List<VerifiedTotpFactor> get verifiedTotpFactors =>
       List.unmodifiable(_verifiedTotpFactors);
 
@@ -253,27 +259,35 @@ class AuthService extends ChangeNotifier {
     return trimmed;
   }
 
-  static String defaultWebServerUrlForBase(Uri baseUri) {
-    if (baseUri.scheme == 'http' || baseUri.scheme == 'https') {
-      var dirPath = baseUri.path;
-      if (dirPath.isEmpty) {
-        dirPath = '/';
-      } else if (!dirPath.endsWith('/')) {
-        final lastSegment = dirPath.split('/').last;
-        if (lastSegment.contains('.')) {
-          final idx = dirPath.lastIndexOf('/');
-          dirPath = idx >= 0 ? dirPath.substring(0, idx + 1) : '/';
-        } else {
-          dirPath = '$dirPath/';
-        }
+  static Uri? _normalizeWebDirectoryUri(Uri baseUri) {
+    if (baseUri.scheme != 'http' && baseUri.scheme != 'https') {
+      return null;
+    }
+    var dirPath = baseUri.path;
+    if (dirPath.isEmpty) {
+      dirPath = '/';
+    } else if (!dirPath.endsWith('/')) {
+      final lastSegment = dirPath.split('/').last;
+      if (lastSegment.contains('.')) {
+        final idx = dirPath.lastIndexOf('/');
+        dirPath = idx >= 0 ? dirPath.substring(0, idx + 1) : '/';
+      } else {
+        dirPath = '$dirPath/';
       }
-      return Uri(
-        scheme: baseUri.scheme,
-        userInfo: baseUri.userInfo.isEmpty ? null : baseUri.userInfo,
-        host: baseUri.host,
-        port: baseUri.hasPort ? baseUri.port : null,
-        path: '${dirPath}api',
-      ).toString();
+    }
+    return Uri(
+      scheme: baseUri.scheme,
+      userInfo: baseUri.userInfo.isEmpty ? null : baseUri.userInfo,
+      host: baseUri.host,
+      port: baseUri.hasPort ? baseUri.port : null,
+      path: dirPath,
+    );
+  }
+
+  static String defaultWebServerUrlForBase(Uri baseUri) {
+    final dirUri = _normalizeWebDirectoryUri(baseUri);
+    if (dirUri != null) {
+      return dirUri.replace(path: '${dirUri.path}api').toString();
     }
     return 'api';
   }
@@ -294,16 +308,8 @@ class AuthService extends ChangeNotifier {
     }
 
     if (_authBackend != null) {
-      _sessionSubscription ??= _authBackend.onSessionChanged.listen((session) {
-        _applyBackendSession(session, unlockOnNative: _currentUser == null);
-      });
-
-      final activeSession = _authBackend.currentSession;
-      if (activeSession != null) {
-        await _applyBackendSession(activeSession, unlockOnNative: false);
-        return;
-      }
-
+      // On native, restore any cached UserAccount first (staying locked behind
+      // biometrics) so Roles and offline access survive cold starts and offline launches.
       if (!_isWeb &&
           storedToken != null &&
           storedToken.isNotEmpty &&
@@ -311,6 +317,21 @@ class AuthService extends ChangeNotifier {
           storedUserRaw.isNotEmpty) {
         _restoreCachedSession(storedToken, storedUserRaw);
       }
+
+      _sessionSubscription ??= _authBackend.onAuthStateChanged.listen((change) {
+        _handleAuthStateChange(change);
+      });
+
+      final activeSession = _authBackend.currentSession;
+      if (activeSession != null) {
+        await _applyBackendSession(
+          activeSession,
+          unlockOnNative: false,
+          fetchMfaFactors: true,
+        );
+        return;
+      }
+
       notifyListeners();
       return;
     }
@@ -371,19 +392,66 @@ class AuthService extends ChangeNotifier {
     );
   }
 
+  Future<void> _handleAuthStateChange(AuthStateChange change) async {
+    switch (change.event) {
+      case AuthStateEventType.initialSession:
+        if (change.session == null) {
+          // On native offline launch, preserve the cached UserAccount for biometric unlock.
+          return;
+        }
+        await _applyBackendSession(
+          change.session,
+          unlockOnNative: false,
+          fetchMfaFactors: true,
+        );
+      case AuthStateEventType.signedOut:
+        await _clearSignedOutSession(clearPrefs: true);
+      case AuthStateEventType.signedIn:
+      case AuthStateEventType.mfaChallengeVerified:
+        await _applyBackendSession(
+          change.session,
+          unlockOnNative: true,
+          fetchMfaFactors: true,
+        );
+      case AuthStateEventType.tokenRefreshed:
+      case AuthStateEventType.userUpdated:
+        await _applyBackendSession(
+          change.session,
+          unlockOnNative: false,
+          fetchMfaFactors: false,
+        );
+    }
+  }
+
+  Future<void> _clearSignedOutSession({required bool clearPrefs}) async {
+    _sessionEpoch++;
+    _requiresMfaVerification = false;
+    _mfaFactorsLoadFailed = false;
+    _loadedFactorsForUserId = null;
+    _verifiedTotpFactors = const [];
+    if (!_isStandaloneMode) {
+      _bearerToken = null;
+      _currentUser = null;
+      _isUnlocked = false;
+    }
+    if (clearPrefs) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove(bearerTokenPrefsKey);
+        await prefs.remove(cachedUserPrefsKey);
+      } catch (_) {}
+    }
+    notifyListeners();
+  }
+
   Future<UserAccount?> _applyBackendSession(
     AuthSessionSnapshot? session, {
     required bool unlockOnNative,
+    required bool fetchMfaFactors,
   }) async {
+    final epoch = ++_sessionEpoch;
     if (session == null) {
-      _requiresMfaVerification = false;
-      _verifiedTotpFactors = const [];
-      if (!_isStandaloneMode) {
-        _bearerToken = null;
-        _currentUser = null;
-        _isUnlocked = false;
-      }
-      notifyListeners();
+      await _clearSignedOutSession(clearPrefs: false);
       return null;
     }
 
@@ -395,16 +463,27 @@ class AuthService extends ChangeNotifier {
       _requiresMfaVerification = true;
       _bearerToken = null;
       _isUnlocked = false;
-      try {
-        _verifiedTotpFactors = await _authBackend!.listVerifiedTotpFactors();
-      } catch (_) {
-        _verifiedTotpFactors = const [];
+      final shouldFetch =
+          fetchMfaFactors || _loadedFactorsForUserId != session.userId;
+      if (shouldFetch && _authBackend != null) {
+        try {
+          final factors = await _authBackend.listVerifiedTotpFactors();
+          if (epoch != _sessionEpoch) return _currentUser;
+          _verifiedTotpFactors = factors;
+          _mfaFactorsLoadFailed = false;
+          _loadedFactorsForUserId = session.userId;
+        } catch (e) {
+          if (epoch != _sessionEpoch) return _currentUser;
+          _mfaFactorsLoadFailed = true;
+          lastError = 'Unable to load MFA status: $e';
+        }
       }
       notifyListeners();
       return account;
     }
 
     _requiresMfaVerification = false;
+    _mfaFactorsLoadFailed = false;
     _bearerToken = session.accessToken;
     if (_isWeb || unlockOnNative) {
       _isUnlocked = true;
@@ -420,161 +499,122 @@ class AuthService extends ChangeNotifier {
     return account;
   }
 
+  Future<void> refreshMfaStatus() async {
+    final backend = _authBackend;
+    final session = backend?.currentSession;
+    if (backend == null || session == null) return;
+    _loadedFactorsForUserId = null;
+    lastError = null;
+    await _applyBackendSession(
+      session,
+      unlockOnNative: false,
+      fetchMfaFactors: true,
+    );
+  }
+
   String _supabaseOAuthRedirectUrl() {
     if (!_isWeb) {
       return 'dojo://login-callback';
     }
-    if (_webBaseUri.scheme == 'http' || _webBaseUri.scheme == 'https') {
-      var dirPath = _webBaseUri.path;
-      if (dirPath.isEmpty) {
-        dirPath = '/';
-      } else if (!dirPath.endsWith('/')) {
-        final lastSegment = dirPath.split('/').last;
-        if (lastSegment.contains('.')) {
-          final idx = dirPath.lastIndexOf('/');
-          dirPath = idx >= 0 ? dirPath.substring(0, idx + 1) : '/';
-        } else {
-          dirPath = '$dirPath/';
-        }
-      }
-      return Uri(
-        scheme: _webBaseUri.scheme,
-        userInfo: _webBaseUri.userInfo.isEmpty ? null : _webBaseUri.userInfo,
-        host: _webBaseUri.host,
-        port: _webBaseUri.hasPort ? _webBaseUri.port : null,
-        path: dirPath,
-      ).toString();
+    return _normalizeWebDirectoryUri(_webBaseUri)?.toString() ?? '/dojo/';
+  }
+
+  Future<T> _runBackendAuthAction<T>(
+    Future<T> Function(AuthBackend backend) action,
+  ) async {
+    final backend = _authBackend;
+    if (backend == null) {
+      throw const AuthException('Supabase Auth is not configured.');
     }
-    return '/dojo/';
+    lastError = null;
+    try {
+      return await action(backend);
+    } on AuthException catch (e) {
+      lastError = e.message;
+      notifyListeners();
+      rethrow;
+    } catch (e) {
+      lastError = e.toString();
+      notifyListeners();
+      throw AuthException(e.toString());
+    }
   }
 
   Future<UserAccount> signInWithEmailPassword({
     required String email,
     required String password,
   }) async {
-    final backend = _authBackend;
-    if (backend == null) {
+    if (_authBackend == null) {
       return login(username: email, password: password);
     }
-    lastError = null;
-    try {
+    return _runBackendAuthAction((backend) async {
       final session = await backend.signInWithPassword(
         email: email.trim(),
         password: password,
       );
-      final account = await _applyBackendSession(session, unlockOnNative: true);
+      final account = await _applyBackendSession(
+        session,
+        unlockOnNative: true,
+        fetchMfaFactors: true,
+      );
       return account!;
-    } on AuthException catch (e) {
-      lastError = e.message;
-      notifyListeners();
-      rethrow;
-    } catch (e) {
-      lastError = e.toString();
-      notifyListeners();
-      throw AuthException(e.toString());
-    }
+    });
   }
 
   Future<AuthSignUpResult> signUpWithEmailPassword({
     required String email,
     required String password,
     String? displayName,
-  }) async {
-    final backend = _authBackend;
-    if (backend == null) {
-      throw const AuthException('Supabase Auth is not configured.');
-    }
-    lastError = null;
-    try {
-      final result = await backend.signUp(
-        email: email.trim(),
-        password: password,
-        displayName: displayName,
+  }) => _runBackendAuthAction((backend) async {
+    final result = await backend.signUp(
+      email: email.trim(),
+      password: password,
+      displayName: displayName,
+    );
+    if (result.session != null) {
+      await _applyBackendSession(
+        result.session,
+        unlockOnNative: true,
+        fetchMfaFactors: true,
       );
-      if (result.session != null) {
-        await _applyBackendSession(result.session, unlockOnNative: true);
-      }
-      return result;
-    } on AuthException catch (e) {
-      lastError = e.message;
-      notifyListeners();
-      rethrow;
-    } catch (e) {
-      lastError = e.toString();
-      notifyListeners();
-      throw AuthException(e.toString());
     }
-  }
+    return result;
+  });
 
-  Future<void> signInWithOidcProvider(OidcProviderId provider) async {
-    final backend = _authBackend;
-    if (backend == null) {
-      throw const AuthException('Supabase Auth is not configured.');
-    }
-    lastError = null;
-    try {
-      await backend.signInWithOAuth(
-        provider: provider,
-        redirectTo: _supabaseOAuthRedirectUrl(),
-      );
-    } on AuthException catch (e) {
-      lastError = e.message;
-      notifyListeners();
-      rethrow;
-    } catch (e) {
-      lastError = e.toString();
-      notifyListeners();
-      throw AuthException(e.toString());
-    }
-  }
+  Future<void> signInWithOidcProvider(OidcProviderId provider) =>
+      _runBackendAuthAction((backend) async {
+        await backend.signInWithOAuth(
+          provider: provider,
+          redirectTo: _supabaseOAuthRedirectUrl(),
+        );
+      });
 
   Future<TotpEnrollmentData> enrollTotpMfa({
     String friendlyName = 'Dojo Manager Authenticator',
-  }) async {
-    final backend = _authBackend;
-    if (backend == null) {
-      throw const AuthException('Supabase Auth is not configured.');
-    }
-    return backend.enrollTotp(friendlyName: friendlyName);
-  }
+  }) => _runBackendAuthAction(
+    (backend) => backend.enrollTotp(friendlyName: friendlyName),
+  );
 
   Future<void> verifyTotpMfa({
     required String factorId,
     required String code,
-  }) async {
-    final backend = _authBackend;
-    if (backend == null) {
-      throw const AuthException('Supabase Auth is not configured.');
-    }
-    lastError = null;
-    try {
-      final promoted = await backend.verifyTotp(
-        factorId: factorId,
-        code: code.trim(),
-      );
-      await _applyBackendSession(promoted, unlockOnNative: true);
-    } on AuthException catch (e) {
-      lastError = e.message;
-      notifyListeners();
-      rethrow;
-    } catch (e) {
-      lastError = e.toString();
-      notifyListeners();
-      throw AuthException(e.toString());
-    }
-  }
+  }) => _runBackendAuthAction((backend) async {
+    final promoted = await backend.verifyTotp(
+      factorId: factorId,
+      code: code.trim(),
+    );
+    await _applyBackendSession(
+      promoted,
+      unlockOnNative: true,
+      fetchMfaFactors: false,
+    );
+  });
 
   Future<bool> unlockStandaloneLocalAdmin() async {
     if (_isWeb) return false;
     final authenticated = await _biometricAuthenticator();
     if (authenticated) {
-      _currentUser = UserAccount.standaloneAdmin();
-      _bearerToken = null;
-      _isStandaloneMode = true;
-      _requiresMfaVerification = false;
-      _verifiedTotpFactors = const [];
-      _isUnlocked = true;
-      notifyListeners();
+      await enterStandaloneAdminMode();
     }
     return authenticated;
   }

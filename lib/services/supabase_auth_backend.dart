@@ -22,6 +22,25 @@ enum OidcProviderId {
 
 enum MfaAssuranceLevel { aal1, aal2 }
 
+enum AuthStateEventType {
+  initialSession,
+  signedIn,
+  signedOut,
+  tokenRefreshed,
+  userUpdated,
+  mfaChallengeVerified,
+}
+
+class AuthStateChange {
+  final AuthStateEventType event;
+  final AuthSessionSnapshot? session;
+
+  const AuthStateChange({
+    required this.event,
+    required this.session,
+  });
+}
+
 class AuthSessionSnapshot {
   final String accessToken;
   final String userId;
@@ -102,7 +121,7 @@ class TotpEnrollmentData {
 abstract interface class AuthBackend {
   AuthSessionSnapshot? get currentSession;
 
-  Stream<AuthSessionSnapshot?> get onSessionChanged;
+  Stream<AuthStateChange> get onAuthStateChanged;
 
   Future<AuthSessionSnapshot> signInWithPassword({
     required String email,
@@ -148,11 +167,40 @@ class SupabaseAuthBackend implements AuthBackend {
     }
   }
 
+  static AuthStateEventType _mapEvent(sb.AuthChangeEvent event) {
+    switch (event) {
+      case sb.AuthChangeEvent.initialSession:
+        return AuthStateEventType.initialSession;
+      case sb.AuthChangeEvent.signedIn:
+        return AuthStateEventType.signedIn;
+      case sb.AuthChangeEvent.signedOut:
+        return AuthStateEventType.signedOut;
+      case sb.AuthChangeEvent.tokenRefreshed:
+        return AuthStateEventType.tokenRefreshed;
+      case sb.AuthChangeEvent.mfaChallengeVerified:
+        return AuthStateEventType.mfaChallengeVerified;
+      default:
+        return AuthStateEventType.userUpdated;
+    }
+  }
+
+  Future<T> _guardAuth<T>(Future<T> Function() action) async {
+    try {
+      return await action();
+    } on sb.AuthException catch (e) {
+      throw AuthException(
+        e.message,
+        statusCode: int.tryParse(e.statusCode ?? ''),
+      );
+    }
+  }
+
   AuthSessionSnapshot? _snapshotFromSession(sb.Session? session) {
     if (session == null) return null;
     final user = session.user;
     final aalInfo = _client.auth.mfa.getAuthenticatorAssuranceLevel();
-    final currentLevel = aalInfo.currentLevel == sb.AuthenticatorAssuranceLevels.aal2
+    final currentLevel =
+        aalInfo.currentLevel == sb.AuthenticatorAssuranceLevels.aal2
         ? MfaAssuranceLevel.aal2
         : MfaAssuranceLevel.aal1;
     final amr = aalInfo.currentAuthenticationMethods
@@ -180,68 +228,61 @@ class SupabaseAuthBackend implements AuthBackend {
       _snapshotFromSession(_client.auth.currentSession);
 
   @override
-  Stream<AuthSessionSnapshot?> get onSessionChanged => _client
+  Stream<AuthStateChange> get onAuthStateChanged => _client
       .auth
       .onAuthStateChange
-      .map((state) => _snapshotFromSession(state.session));
+      .map(
+        (state) => AuthStateChange(
+          event: _mapEvent(state.event),
+          session: _snapshotFromSession(state.session),
+        ),
+      );
 
   @override
   Future<AuthSessionSnapshot> signInWithPassword({
     required String email,
     required String password,
-  }) async {
-    try {
-      final response = await _client.auth.signInWithPassword(
-        email: email.trim(),
-        password: password,
-      );
-      final snapshot = _snapshotFromSession(response.session);
-      if (snapshot == null) {
-        throw const AuthException('Sign in did not return an active session.');
-      }
-      return snapshot;
-    } on sb.AuthException catch (e) {
-      throw AuthException(e.message, statusCode: int.tryParse(e.statusCode ?? ''));
+  }) => _guardAuth(() async {
+    final response = await _client.auth.signInWithPassword(
+      email: email.trim(),
+      password: password,
+    );
+    final snapshot = _snapshotFromSession(response.session);
+    if (snapshot == null) {
+      throw const AuthException('Sign in did not return an active session.');
     }
-  }
+    return snapshot;
+  });
 
   @override
   Future<AuthSignUpResult> signUp({
     required String email,
     required String password,
     String? displayName,
-  }) async {
-    try {
-      final cleanName = displayName?.trim() ?? '';
-      final response = await _client.auth.signUp(
-        email: email.trim(),
-        password: password,
-        data: cleanName.isNotEmpty ? {'full_name': cleanName} : null,
-      );
-      final snapshot = _snapshotFromSession(response.session);
-      return AuthSignUpResult(
-        session: snapshot,
-        requiresEmailConfirmation: snapshot == null,
-      );
-    } on sb.AuthException catch (e) {
-      throw AuthException(e.message, statusCode: int.tryParse(e.statusCode ?? ''));
-    }
-  }
+  }) => _guardAuth(() async {
+    final cleanName = displayName?.trim() ?? '';
+    final response = await _client.auth.signUp(
+      email: email.trim(),
+      password: password,
+      data: cleanName.isNotEmpty ? {'full_name': cleanName} : null,
+    );
+    final snapshot = _snapshotFromSession(response.session);
+    return AuthSignUpResult(
+      session: snapshot,
+      requiresEmailConfirmation: snapshot == null,
+    );
+  });
 
   @override
   Future<void> signInWithOAuth({
     required OidcProviderId provider,
     required String redirectTo,
-  }) async {
-    try {
-      await _client.auth.signInWithOAuth(
-        _toSupabaseProvider(provider),
-        redirectTo: redirectTo,
-      );
-    } on sb.AuthException catch (e) {
-      throw AuthException(e.message, statusCode: int.tryParse(e.statusCode ?? ''));
-    }
-  }
+  }) => _guardAuth(() async {
+    await _client.auth.signInWithOAuth(
+      _toSupabaseProvider(provider),
+      redirectTo: redirectTo,
+    );
+  });
 
   @override
   Future<void> signOut() async {
@@ -251,77 +292,88 @@ class SupabaseAuthBackend implements AuthBackend {
   }
 
   @override
-  Future<List<VerifiedTotpFactor>> listVerifiedTotpFactors() async {
-    try {
-      final res = await _client.auth.mfa.listFactors();
-      return res.totp
-          .map(
-            (f) => VerifiedTotpFactor(
-              id: f.id,
-              friendlyName: f.friendlyName ?? 'Authenticator App',
-            ),
-          )
-          .toList();
-    } on sb.AuthException catch (e) {
-      throw AuthException(e.message, statusCode: int.tryParse(e.statusCode ?? ''));
-    }
-  }
+  Future<List<VerifiedTotpFactor>> listVerifiedTotpFactors() =>
+      _guardAuth(() async {
+        // Prefer factors already attached to the current user to avoid
+        // triggering refreshSession() -> tokenRefreshed loops inside gotrue.
+        final cachedFactors = _client.auth.currentUser?.factors;
+        if (cachedFactors != null) {
+          return cachedFactors
+              .where(
+                (f) =>
+                    f.factorType == sb.FactorType.totp &&
+                    f.status == sb.FactorStatus.verified,
+              )
+              .map(
+                (f) => VerifiedTotpFactor(
+                  id: f.id,
+                  friendlyName: f.friendlyName ?? 'Authenticator App',
+                ),
+              )
+              .toList();
+        }
+        final res = await _client.auth.mfa.listFactors();
+        return res.totp
+            .map(
+              (f) => VerifiedTotpFactor(
+                id: f.id,
+                friendlyName: f.friendlyName ?? 'Authenticator App',
+              ),
+            )
+            .toList();
+      });
 
   @override
-  Future<TotpEnrollmentData> enrollTotp({String? friendlyName}) async {
-    final label = (friendlyName != null && friendlyName.trim().isNotEmpty)
-        ? friendlyName.trim()
-        : 'Dojo Manager Authenticator';
-    try {
-      // Clean up any stale unverified factor with the same friendlyName
-      final existing = await _client.auth.mfa.listFactors();
-      for (final f in existing.all) {
-        if (f.factorType == sb.FactorType.totp &&
-            f.status == sb.FactorStatus.unverified &&
-            (f.friendlyName == label || f.friendlyName == null)) {
-          try {
-            await _client.auth.mfa.unenroll(f.id);
-          } catch (_) {}
+  Future<TotpEnrollmentData> enrollTotp({String? friendlyName}) =>
+      _guardAuth(() async {
+        final label = (friendlyName != null && friendlyName.trim().isNotEmpty)
+            ? friendlyName.trim()
+            : 'Dojo Manager Authenticator';
+        final existingFactors = _client.auth.currentUser?.factors ?? const [];
+        for (final f in existingFactors) {
+          if (f.factorType == sb.FactorType.totp &&
+              f.status == sb.FactorStatus.unverified &&
+              (f.friendlyName == label || f.friendlyName == null)) {
+            try {
+              await _client.auth.mfa.unenroll(f.id);
+            } catch (_) {}
+          }
         }
-      }
 
-      final res = await _client.auth.mfa.enroll(
-        factorType: sb.FactorType.totp,
-        friendlyName: label,
-        issuer: 'Dojo Manager',
-      );
-      final totp = res.totp;
-      if (totp == null) {
-        throw const AuthException('Supabase did not return TOTP setup details.');
-      }
-      return TotpEnrollmentData(
-        factorId: res.id,
-        secret: totp.secret,
-        uri: totp.uri,
-        qrCodeSvg: totp.qrCode,
-      );
-    } on sb.AuthException catch (e) {
-      throw AuthException(e.message, statusCode: int.tryParse(e.statusCode ?? ''));
-    }
-  }
+        final res = await _client.auth.mfa.enroll(
+          factorType: sb.FactorType.totp,
+          friendlyName: label,
+          issuer: 'Dojo Manager',
+        );
+        final totp = res.totp;
+        if (totp == null) {
+          throw const AuthException(
+            'Supabase did not return TOTP setup details.',
+          );
+        }
+        return TotpEnrollmentData(
+          factorId: res.id,
+          secret: totp.secret,
+          uri: totp.uri,
+          qrCodeSvg: totp.qrCode,
+        );
+      });
 
   @override
   Future<AuthSessionSnapshot> verifyTotp({
     required String factorId,
     required String code,
-  }) async {
-    try {
-      await _client.auth.mfa.challengeAndVerify(
-        factorId: factorId,
-        code: code.trim(),
+  }) => _guardAuth(() async {
+    await _client.auth.mfa.challengeAndVerify(
+      factorId: factorId,
+      code: code.trim(),
+    );
+    final snapshot = _snapshotFromSession(_client.auth.currentSession);
+    if (snapshot == null) {
+      throw const AuthException(
+        'MFA verification completed without an active session.',
       );
-      final snapshot = _snapshotFromSession(_client.auth.currentSession);
-      if (snapshot == null) {
-        throw const AuthException('MFA verification completed without an active session.');
-      }
-      return snapshot;
-    } on sb.AuthException catch (e) {
-      throw AuthException(e.message, statusCode: int.tryParse(e.statusCode ?? ''));
     }
-  }
+    return snapshot;
+  });
 }

@@ -62,6 +62,16 @@ class _LockScreenState extends State<LockScreen> {
     }
   }
 
+  Future<void> _handleUseStandaloneMode() async {
+    if (!_authService.isSupabaseConfigured) {
+      await _authService.setServerUrl('');
+    }
+    await _authService.unlockStandaloneLocalAdmin();
+    if (mounted) {
+      setState(() => _showLoginScreen = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -71,25 +81,24 @@ class _LockScreenState extends State<LockScreen> {
           return MfaVerificationScreen(authService: _authService);
         }
 
-        if (_showLoginScreen) {
+        final unlockedUser = _authService.currentUser;
+        if (_authService.isUnlocked && unlockedUser != null && !_showLoginScreen) {
+          if (unlockedUser.isAdmin) {
+            return DashboardScreen(controller: widget.controller);
+          }
+          return MemberPortalScreen(controller: widget.controller);
+        }
+
+        if (_showLoginScreen && !_authService.isUnlocked) {
           return LoginScreen(
             authService: _authService,
             onSignedIn: _handleSignedIn,
             onUseStandaloneMode: !_authService.isWeb
-                ? () async {
-                    if (!_authService.isSupabaseConfigured) {
-                      await _authService.setServerUrl('');
-                    }
-                    await _authService.unlockStandaloneLocalAdmin();
-                    if (mounted) {
-                      setState(() => _showLoginScreen = false);
-                    }
-                  }
+                ? _handleUseStandaloneMode
                 : null,
           );
         }
 
-        final unlockedUser = _authService.currentUser;
         if (_authService.isUnlocked && unlockedUser != null) {
           if (unlockedUser.isAdmin) {
             return DashboardScreen(controller: widget.controller);
@@ -103,12 +112,7 @@ class _LockScreenState extends State<LockScreen> {
             authService: _authService,
             onSignedIn: _handleSignedIn,
             onUseStandaloneMode: !_authService.isWeb
-                ? () async {
-                    if (!_authService.isSupabaseConfigured) {
-                      await _authService.setServerUrl('');
-                    }
-                    await _authService.unlockStandaloneLocalAdmin();
-                  }
+                ? _handleUseStandaloneMode
                 : null,
           );
         }

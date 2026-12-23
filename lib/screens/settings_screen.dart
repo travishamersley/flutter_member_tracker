@@ -283,10 +283,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     builder: (ctx) => LoginScreen(
                       authService: authService,
                       onSignedIn: () => Navigator.pop(ctx),
+                      onMfaRequired: () => Navigator.popUntil(
+                        ctx,
+                        (route) => route.isFirst,
+                      ),
                     ),
                   ),
                 );
-                if (mounted) {
+                if (context.mounted && authService.requiresMfaVerification) {
+                  Navigator.popUntil(context, (route) => route.isFirst);
+                } else if (mounted) {
                   setState(() {});
                 }
               },

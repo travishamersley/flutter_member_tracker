@@ -102,9 +102,35 @@ class _MfaVerificationScreenState extends State<MfaVerificationScreen> {
     }
   }
 
+  Future<void> _retryMfaSetup() async {
+    setState(() {
+      _isLoadingSetup = true;
+      _errorMessage = null;
+    });
+    if (widget.authService.mfaFactorsLoadFailed) {
+      await widget.authService.refreshMfaStatus();
+      if (!mounted) return;
+      if (widget.authService.mfaFactorsLoadFailed) {
+        setState(() {
+          _isLoadingSetup = false;
+          _errorMessage =
+              widget.authService.lastError ?? 'Unable to load MFA status.';
+        });
+        return;
+      }
+      if (!widget.authService.requiresMfaEnrollment) {
+        setState(() => _isLoadingSetup = false);
+        return;
+      }
+    }
+    await _beginEnrollment();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final loadFailed = widget.authService.mfaFactorsLoadFailed;
     final enrolling = widget.authService.requiresMfaEnrollment;
+    final displayedError = _errorMessage ?? widget.authService.lastError;
     return Scaffold(
       appBar: AppBar(
         title: Text(
@@ -159,7 +185,7 @@ class _MfaVerificationScreenState extends State<MfaVerificationScreen> {
                       textAlign: TextAlign.center,
                     ),
                     const SizedBox(height: 16),
-                    if (_errorMessage != null) ...[
+                    if (displayedError != null && displayedError.isNotEmpty) ...[
                       Container(
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
@@ -167,7 +193,7 @@ class _MfaVerificationScreenState extends State<MfaVerificationScreen> {
                           borderRadius: BorderRadius.circular(6),
                         ),
                         child: Text(
-                          _errorMessage!,
+                          displayedError,
                           style: TextStyle(color: Colors.red.shade900),
                         ),
                       ),
@@ -177,6 +203,13 @@ class _MfaVerificationScreenState extends State<MfaVerificationScreen> {
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 24),
                         child: Center(child: CircularProgressIndicator()),
+                      )
+                    else if (loadFailed || (enrolling && _enrollment == null))
+                      ElevatedButton.icon(
+                        key: const Key('mfa_retry_button'),
+                        onPressed: _retryMfaSetup,
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Retry MFA Setup'),
                       )
                     else ...[
                       if (enrolling && _enrollment != null) ...[

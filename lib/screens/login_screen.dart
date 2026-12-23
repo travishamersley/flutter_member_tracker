@@ -9,6 +9,7 @@ typedef OidcSignInHandler = Future<void> Function(OidcProviderInfo provider);
 class LoginScreen extends StatefulWidget {
   final AuthService authService;
   final VoidCallback? onSignedIn;
+  final VoidCallback? onMfaRequired;
   final VoidCallback? onUseStandaloneMode;
   final OidcSignInHandler? oidcSignInHandler;
 
@@ -16,6 +17,7 @@ class LoginScreen extends StatefulWidget {
     super.key,
     required this.authService,
     this.onSignedIn,
+    this.onMfaRequired,
     this.onUseStandaloneMode,
     this.oidcSignInHandler,
   });
@@ -247,7 +249,9 @@ class _LoginScreenState extends State<LoginScreen> {
                 _infoMessage =
                     'Check your email to confirm your account, then sign in.';
               });
-            } else if (!widget.authService.requiresMfaVerification) {
+            } else if (widget.authService.requiresMfaVerification) {
+              widget.onMfaRequired?.call();
+            } else {
               widget.onSignedIn?.call();
             }
           }
@@ -256,8 +260,12 @@ class _LoginScreenState extends State<LoginScreen> {
             email: _usernameController.text,
             password: _passwordController.text,
           );
-          if (mounted && !widget.authService.requiresMfaVerification) {
-            widget.onSignedIn?.call();
+          if (mounted) {
+            if (widget.authService.requiresMfaVerification) {
+              widget.onMfaRequired?.call();
+            } else {
+              widget.onSignedIn?.call();
+            }
           }
         }
         return;
@@ -379,8 +387,8 @@ class _LoginScreenState extends State<LoginScreen> {
     ];
   }
 
-  Widget _buildInfoBanner() {
-    if (_infoMessage == null || _infoMessage!.isEmpty) {
+  Widget _buildStatusBanner(String? message, {required bool isError}) {
+    if (message == null || message.isEmpty) {
       return const SizedBox.shrink();
     }
     return Padding(
@@ -388,34 +396,30 @@ class _LoginScreenState extends State<LoginScreen> {
       child: Container(
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
-          color: Colors.blue.shade50,
+          color: isError ? Colors.red.shade100 : Colors.blue.shade50,
           borderRadius: BorderRadius.circular(6),
         ),
         child: Text(
-          _infoMessage!,
-          style: TextStyle(color: Colors.blue.shade900),
+          message,
+          style: TextStyle(
+            color: isError ? Colors.red.shade900 : Colors.blue.shade900,
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildErrorBanner() {
-    final displayedError = _errorMessage ?? widget.authService.lastError;
-    if (displayedError == null || displayedError.isEmpty) {
+  Widget _buildStandaloneModeButton() {
+    if (widget.authService.isWeb || widget.onUseStandaloneMode == null) {
       return const SizedBox.shrink();
     }
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: Container(
-        padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(
-          color: Colors.red.shade100,
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Text(
-          displayedError,
-          style: TextStyle(color: Colors.red.shade900),
-        ),
+      padding: const EdgeInsets.only(top: 10),
+      child: TextButton.icon(
+        key: const Key('login_standalone_mode_button'),
+        onPressed: _isSubmitting ? null : widget.onUseStandaloneMode,
+        icon: const Icon(Icons.offline_bolt_outlined),
+        label: const Text('Use Standalone Local Admin Mode'),
       ),
     );
   }
@@ -440,7 +444,7 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  List<Widget> _buildWebLandingBody() {
+  List<Widget> _buildBrandedLandingBody() {
     final showAdminForm = _adminFormExpanded || _oidcProviders.isEmpty;
     return [
       Card(
@@ -471,8 +475,11 @@ class _LoginScreenState extends State<LoginScreen> {
         ),
       ),
       const SizedBox(height: 16),
-      _buildErrorBanner(),
-      _buildInfoBanner(),
+      _buildStatusBanner(
+        _errorMessage ?? widget.authService.lastError,
+        isError: true,
+      ),
+      _buildStatusBanner(_infoMessage, isError: false),
       if (_isLoadingProviders)
         const Padding(
           padding: EdgeInsets.symmetric(vertical: 20),
@@ -514,16 +521,7 @@ class _LoginScreenState extends State<LoginScreen> {
           const SizedBox(height: 12),
           ..._buildPasswordSignInFields(),
         ],
-        if (!widget.authService.isWeb &&
-            widget.onUseStandaloneMode != null) ...[
-          const SizedBox(height: 12),
-          TextButton.icon(
-            key: const Key('login_standalone_mode_button'),
-            onPressed: _isSubmitting ? null : widget.onUseStandaloneMode,
-            icon: const Icon(Icons.offline_bolt_outlined),
-            label: const Text('Use Standalone Local Admin Mode'),
-          ),
-        ],
+        _buildStandaloneModeButton(),
       ],
     ];
   }
@@ -547,7 +545,10 @@ class _LoginScreenState extends State<LoginScreen> {
         textAlign: TextAlign.center,
       ),
       const SizedBox(height: 12),
-      _buildErrorBanner(),
+      _buildStatusBanner(
+        _errorMessage ?? widget.authService.lastError,
+        isError: true,
+      ),
       TextField(
         key: const Key('login_server_url_field'),
         controller: _serverUrlController,
@@ -587,15 +588,7 @@ class _LoginScreenState extends State<LoginScreen> {
           const SizedBox(height: 8),
         ],
       ],
-      if (widget.onUseStandaloneMode != null) ...[
-        const SizedBox(height: 8),
-        TextButton.icon(
-          key: const Key('login_standalone_mode_button'),
-          onPressed: _isSubmitting ? null : widget.onUseStandaloneMode,
-          icon: const Icon(Icons.offline_bolt_outlined),
-          label: const Text('Use Standalone Local Admin Mode'),
-        ),
-      ],
+      _buildStandaloneModeButton(),
     ];
   }
 
@@ -620,7 +613,7 @@ class _LoginScreenState extends State<LoginScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: useBrandedLanding
-                  ? _buildWebLandingBody()
+                  ? _buildBrandedLandingBody()
                   : _buildNativeLoginBody(),
             ),
           ),

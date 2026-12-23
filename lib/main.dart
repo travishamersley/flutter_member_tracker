@@ -16,13 +16,17 @@ void main() async {
 
   const supabaseConfig = SupabaseConfig();
   if (supabaseConfig.isConfigured) {
-    await Supabase.initialize(
-      url: supabaseConfig.url,
-      publishableKey: supabaseConfig.anonKey,
-      authOptions: const FlutterAuthClientOptions(
-        authFlowType: AuthFlowType.pkce,
-      ),
-    );
+    try {
+      await Supabase.initialize(
+        url: supabaseConfig.url,
+        publishableKey: supabaseConfig.anonKey,
+        authOptions: const FlutterAuthClientOptions(
+          authFlowType: AuthFlowType.pkce,
+        ),
+      );
+    } catch (e) {
+      debugPrint('Supabase init failed (continuing in offline mode): $e');
+    }
   }
 
   final clubController = ClubController();
