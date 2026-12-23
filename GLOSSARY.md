@@ -4,6 +4,10 @@ Tracks club members, family groups, class sessions, attendance, belt gradings, c
 
 ## Language
 
+**Club**:
+An isolated tenant organization (dojo) identified by a unique `slug` and shareable `join_code`, owning its own members, family groups, class sessions, attendance, transactions, gradings, price rules, consent waiver template, and per-club role assignments.
+_Avoid_: Tenant, workspace, org, site
+
 **Club Snapshot**:
 The complete domain state of the club at a point in time: members, transactions, attendance records, class sessions, grade levels, student grades, price rules, and the active consent waiver template.
 _Avoid_: Database dump, raw data map, storage payload
@@ -45,11 +49,11 @@ The liability release agreement template configured by the club and captured as 
 _Avoid_: Terms of service, contract
 
 **User Account**:
-An authenticated identity used to sign into the application, holding one or more assigned roles and linked many-to-many with the members whose records it may access.
+An authenticated identity used to sign into the application, holding one or more assigned roles per club and linked many-to-many with the members whose records it may access within each club.
 _Avoid_: Login, profile, member account
 
 **Role**:
-A named authority level assigned to a user account (initially `Admin` and `Member`) that governs which club operations and member records the account can view or modify.
+A named authority level assigned to a user account within a club (initially `Admin` and `Member`) that governs which club operations and member records the account can view or modify.
 _Avoid_: Permission flag, user type, access tier
 
 
