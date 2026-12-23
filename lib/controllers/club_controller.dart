@@ -365,34 +365,39 @@ class ClubController extends ChangeNotifier {
     }
   }
 
+  Future<Uint8List> buildZipBackupBytes() async {
+    final images = <String, Uint8List>{};
+    for (final member in members) {
+      for (final (kind, path) in [
+        (MemberMediaKind.signature, member.consentSignaturePath),
+        (MemberMediaKind.photo, member.consentPhotoPath),
+      ]) {
+        if (path == null || path.isEmpty) continue;
+        final bytes = await mediaService.loadMemberMedia(
+          memberId: member.id,
+          kind: kind,
+          localPathHint: path,
+        );
+        if (bytes != null && bytes.isNotEmpty) {
+          final fileName = MediaService.archiveEntryName(member.id, kind, path);
+          images[fileName] = bytes;
+        }
+      }
+    }
+
+    return _archiveCodec.encodeZip(
+      _buildSnapshot(),
+      images: images,
+    );
+  }
+
   Future<bool> exportToZip() async {
     if (isSyncing) return false;
     isSyncing = true;
     notifyListeners();
 
     try {
-      final images = <String, Uint8List>{};
-      if (!kIsWeb) {
-        for (final member in members) {
-          for (final path in [
-            member.consentSignaturePath,
-            member.consentPhotoPath,
-          ]) {
-            if (path != null && path.isNotEmpty) {
-              final file = File(path);
-              if (await file.exists()) {
-                final fileName = path.split('/').last.split('\\').last;
-                images[fileName] = await file.readAsBytes();
-              }
-            }
-          }
-        }
-      }
-
-      final zipBytes = _archiveCodec.encodeZip(
-        _buildSnapshot(),
-        images: images,
-      );
+      final zipBytes = await buildZipBackupBytes();
 
       final dateStr = DateTime.now().toIso8601String().substring(0, 10);
       final fileName = 'DojoManager_Backup_$dateStr.zip';
@@ -443,41 +448,60 @@ class ClubController extends ChangeNotifier {
       final bundle = _archiveCodec.decodeZip(bytes);
       incomingSnapshot = bundle.snapshot;
 
-      if (!kIsWeb && bundle.images.isNotEmpty) {
-        final targetDir = mediaDirectory ?? await _mediaDirectoryProvider();
-        if (!await targetDir.exists()) {
-          await targetDir.create(recursive: true);
-        }
+      if (bundle.images.isNotEmpty) {
+        final useClubScopedMedia =
+            authService.isSupabaseConfigured && !authService.isStandaloneMode;
         final restoredPaths = <String, String>{};
-        for (final entry in bundle.images.entries) {
-          final outPath = '${targetDir.path}/${entry.key}';
-          await File(outPath).writeAsBytes(entry.value);
-          restoredPaths[entry.key] = outPath;
+        if (!kIsWeb && !authService.isWeb && !useClubScopedMedia) {
+          final targetDir = mediaDirectory ?? await _mediaDirectoryProvider();
+          if (!await targetDir.exists()) {
+            await targetDir.create(recursive: true);
+          }
+          for (final entry in bundle.images.entries) {
+            final outPath = '${targetDir.path}/${entry.key}';
+            await File(outPath).writeAsBytes(entry.value);
+            restoredPaths[entry.key] = outPath;
+          }
+        }
+
+        Future<String?> restoreMemberMedia(
+          Member member,
+          MemberMediaKind kind,
+          String? currentPath,
+        ) async {
+          if (currentPath == null || currentPath.isEmpty) return currentPath;
+          final candidateKey = MediaService.archiveEntryName(
+            member.id,
+            kind,
+            currentPath,
+          );
+          final imgBytes = bundle.images[candidateKey];
+          if (imgBytes == null) {
+            return restoredPaths[candidateKey] ?? currentPath;
+          }
+          final savedPath = await mediaService.saveMemberMedia(
+            memberId: member.id,
+            kind: kind,
+            bytes: imgBytes,
+            existingLocalPath: useClubScopedMedia
+                ? null
+                : restoredPaths[candidateKey],
+            cacheDirectoryOverride: mediaDirectory,
+          );
+          return savedPath;
         }
 
         for (final member in incomingSnapshot.members) {
-          if (member.consentSignaturePath != null &&
-              member.consentSignaturePath!.isNotEmpty) {
-            final baseName = member.consentSignaturePath!
-                .split('/')
-                .last
-                .split('\\')
-                .last;
-            if (restoredPaths.containsKey(baseName)) {
-              member.consentSignaturePath = restoredPaths[baseName];
-            }
-          }
-          if (member.consentPhotoPath != null &&
-              member.consentPhotoPath!.isNotEmpty) {
-            final baseName = member.consentPhotoPath!
-                .split('/')
-                .last
-                .split('\\')
-                .last;
-            if (restoredPaths.containsKey(baseName)) {
-              member.consentPhotoPath = restoredPaths[baseName];
-            }
-          }
+          member.consentSignaturePath = await restoreMemberMedia(
+            member,
+            MemberMediaKind.signature,
+            member.consentSignaturePath,
+          );
+          member.consentPhotoPath = await restoreMemberMedia(
+            member,
+            MemberMediaKind.photo,
+            member.consentPhotoPath,
+          );
         }
       }
     } else {
