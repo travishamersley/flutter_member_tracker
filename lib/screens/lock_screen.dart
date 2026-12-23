@@ -49,7 +49,7 @@ class _LockScreenState extends State<LockScreen> {
   Future<void> _authenticate() async {
     await _authService.unlockWithBiometrics();
     if (_authService.isUnlocked) {
-      widget.controller.syncWithServer();
+      widget.controller.reloadForActiveClub();
     }
     if (mounted) {
       setState(() {});
@@ -57,7 +57,7 @@ class _LockScreenState extends State<LockScreen> {
   }
 
   void _handleSignedIn() {
-    widget.controller.syncWithServer();
+    widget.controller.reloadForActiveClub();
     if (mounted) {
       setState(() => _showLoginScreen = false);
     }
@@ -68,6 +68,9 @@ class _LockScreenState extends State<LockScreen> {
       await _authService.setServerUrl('');
     }
     await _authService.unlockStandaloneLocalAdmin();
+    if (_authService.isUnlocked) {
+      widget.controller.reloadForActiveClub();
+    }
     if (mounted) {
       setState(() => _showLoginScreen = false);
     }
@@ -141,7 +144,7 @@ class _LockScreenState extends State<LockScreen> {
     if (_authService.hasNoClubs) {
       return NoClubScreen(
         authService: _authService,
-        onClubReady: () => widget.controller.syncWithServer(),
+        onClubReady: () => widget.controller.reloadForActiveClub(),
       );
     }
 

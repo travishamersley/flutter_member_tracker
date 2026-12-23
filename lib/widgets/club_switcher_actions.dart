@@ -32,7 +32,7 @@ class ClubSwitcherActions extends StatelessWidget {
                 tooltip: 'Switch Club',
                 onSelected: (clubId) async {
                   await authService.selectClub(clubId);
-                  controller.syncWithServer();
+                  await controller.reloadForActiveClub();
                 },
                 itemBuilder: (context) => authService.clubMemberships
                     .map(

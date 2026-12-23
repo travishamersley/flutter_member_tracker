@@ -13,6 +13,10 @@ abstract class ClubRepository {
   Future<void> saveSnapshot(ClubSnapshot snapshot);
 }
 
+abstract interface class RemoteSnapshotRepository implements ClubRepository {
+  Future<ClubSnapshot> pushAndPullSnapshot(ClubSnapshot snapshot);
+}
+
 class InMemoryClubRepository implements ClubRepository {
   ClubSnapshot _snapshot;
 
@@ -56,13 +60,41 @@ class LocalClubRepository implements ClubRepository {
 
   final Future<Directory> Function() _directoryProvider;
   final bool _useWebPrefs;
+  final String? Function()? _clubIdProvider;
 
   LocalClubRepository({
     Future<Directory> Function()? directoryProvider,
     bool? useWebPrefs,
+    String? Function()? clubIdProvider,
   }) : _directoryProvider =
            directoryProvider ?? getApplicationDocumentsDirectory,
-       _useWebPrefs = useWebPrefs ?? kIsWeb;
+       _useWebPrefs = useWebPrefs ?? kIsWeb,
+       _clubIdProvider = clubIdProvider;
+
+  String? get _sanitizedClubId {
+    final raw = _clubIdProvider?.call()?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    final safe = raw.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    return safe.isEmpty ? null : safe;
+  }
+
+  String get _effectiveWebPrefsKey {
+    final clubId = _sanitizedClubId;
+    return clubId != null ? '${webSnapshotPrefsKey}_$clubId' : webSnapshotPrefsKey;
+  }
+
+  File _snapshotFile(Directory baseDir, String? clubId) => clubId != null
+      ? File('${baseDir.path}/clubs/$clubId/$snapshotFileName')
+      : File('${baseDir.path}/$snapshotFileName');
+
+  Future<File> _resolveSnapshotFile() async {
+    final baseDir = await _directoryProvider();
+    final file = _snapshotFile(baseDir, _sanitizedClubId);
+    if (!await file.parent.exists()) {
+      await file.parent.create(recursive: true);
+    }
+    return file;
+  }
 
   @override
   Future<ClubSnapshot> loadSnapshot() async {
@@ -77,21 +109,18 @@ class LocalClubRepository implements ClubRepository {
     final encoded = jsonEncode(snapshot.toJson());
     if (_useWebPrefs) {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(webSnapshotPrefsKey, encoded);
+      await prefs.setString(_effectiveWebPrefsKey, encoded);
       return;
     }
 
-    final dir = await _directoryProvider();
-    if (!await dir.exists()) {
-      await dir.create(recursive: true);
-    }
-    final file = File('${dir.path}/$snapshotFileName');
+    final file = await _resolveSnapshotFile();
     await file.writeAsString(encoded);
   }
 
   Future<ClubSnapshot> _loadFromFileSystem() async {
+    final clubId = _sanitizedClubId;
     final dir = await _directoryProvider();
-    final snapshotFile = File('${dir.path}/$snapshotFileName');
+    final snapshotFile = _snapshotFile(dir, clubId);
 
     if (await snapshotFile.exists()) {
       try {
@@ -103,11 +132,13 @@ class LocalClubRepository implements ClubRepository {
       } catch (_) {}
     }
 
-    // Fallback: migrate from legacy positional-row .json files + SharedPreferences
-    final migrated = await _migrateFromLegacyFilesAndPrefs(dir);
-    if (migrated != null) {
-      await saveSnapshot(migrated);
-      return migrated;
+    // Legacy unscoped migration only applies to Standalone Local Mode (no active Club ID)
+    if (clubId == null) {
+      final migrated = await _migrateFromLegacyFilesAndPrefs(dir);
+      if (migrated != null) {
+        await saveSnapshot(migrated);
+        return migrated;
+      }
     }
 
     return ClubSnapshot();
@@ -158,7 +189,8 @@ class LocalClubRepository implements ClubRepository {
 
   Future<ClubSnapshot> _loadFromWebPrefs() async {
     final prefs = await SharedPreferences.getInstance();
-    final existing = prefs.getString(webSnapshotPrefsKey);
+    final clubId = _sanitizedClubId;
+    final existing = prefs.getString(_effectiveWebPrefsKey);
     if (existing != null && existing.isNotEmpty) {
       try {
         final decoded = jsonDecode(existing);
@@ -166,6 +198,10 @@ class LocalClubRepository implements ClubRepository {
           return ClubSnapshot.fromJson(Map<String, dynamic>.from(decoded));
         }
       } catch (_) {}
+    }
+
+    if (clubId != null) {
+      return ClubSnapshot();
     }
 
     // Migrate from legacy web SharedPreferences keys
@@ -217,7 +253,7 @@ class SyncException implements Exception {
   String toString() => message;
 }
 
-class RemoteClubRepository implements ClubRepository {
+class RemoteClubRepository implements RemoteSnapshotRepository {
   static const Set<String> _timestampFields = {
     'dob',
     'consentDate',
@@ -315,6 +351,7 @@ class RemoteClubRepository implements ClubRepository {
     return _decodeSnapshotResponse(response);
   }
 
+  @override
   Future<ClubSnapshot> pushAndPullSnapshot(ClubSnapshot snapshot) async {
     final payload = _normalizeTimestamps(snapshot.toJson(), toUtc: true);
     final response = await _client.post(
@@ -333,7 +370,7 @@ class RemoteClubRepository implements ClubRepository {
 
 class SyncingClubRepository implements ClubRepository {
   final ClubRepository localRepository;
-  final RemoteClubRepository remoteRepository;
+  final RemoteSnapshotRepository remoteRepository;
   final AuthService authService;
   final ClubArchiveCodec _codec;
 
@@ -342,14 +379,26 @@ class SyncingClubRepository implements ClubRepository {
     required this.remoteRepository,
     required this.authService,
     ClubArchiveCodec? codec,
-  }) : localRepository = localRepository ?? LocalClubRepository(),
+  }) : localRepository =
+           localRepository ??
+           LocalClubRepository(
+             clubIdProvider: () => authService.isStandaloneMode
+                 ? null
+                 : authService.activeClubId,
+           ),
        _codec = codec ?? ClubArchiveCodec();
 
-  bool get canSyncRemotely =>
-      authService.hasServerUrl &&
-      authService.isUnlocked &&
-      !authService.isStandaloneMode &&
-      (authService.bearerToken?.isNotEmpty ?? false);
+  bool get canSyncRemotely {
+    if (!authService.isUnlocked ||
+        authService.isStandaloneMode ||
+        !(authService.bearerToken?.isNotEmpty ?? false)) {
+      return false;
+    }
+    if (authService.isSupabaseConfigured) {
+      return authService.activeClubId?.isNotEmpty ?? false;
+    }
+    return authService.hasServerUrl;
+  }
 
   bool get useDirectRemotePersistence => authService.isWeb && canSyncRemotely;
 

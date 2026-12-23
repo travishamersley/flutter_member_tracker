@@ -6,6 +6,7 @@ import 'package:membership_tracker/services/auth_service.dart';
 import 'package:membership_tracker/services/club_archive_codec.dart';
 import 'package:membership_tracker/services/club_repository.dart';
 import 'package:membership_tracker/services/media_service.dart';
+import 'package:membership_tracker/services/supabase_club_repository.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -52,8 +53,9 @@ class ClubController extends ChangeNotifier {
     _repository =
         repository ??
         SyncingClubRepository(
-          localRepository: LocalClubRepository(),
-          remoteRepository: RemoteClubRepository(authService: this.authService),
+          remoteRepository: this.authService.isSupabaseConfigured
+              ? SupabaseClubRepository(authService: this.authService)
+              : RemoteClubRepository(authService: this.authService),
           authService: this.authService,
           codec: _archiveCodec,
         );
@@ -177,6 +179,19 @@ class ClubController extends ChangeNotifier {
     notifyListeners();
     try {
       await authService.init();
+      await reloadForActiveClub();
+    } catch (e) {
+      lastError = e.toString();
+      isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> reloadForActiveClub() async {
+    isLoading = true;
+    lastError = null;
+    notifyListeners();
+    try {
       final snapshot = await _repository.loadSnapshot();
       _applySnapshot(snapshot);
       if (authService.isWeb && canSyncRemotely) {
@@ -510,7 +525,12 @@ class ClubController extends ChangeNotifier {
       return false;
     } finally {
       isSyncing = false;
+      final shouldSync = _syncPending && lastError == null && canSyncRemotely;
+      _syncPending = false;
       notifyListeners();
+      if (shouldSync && !authService.isWeb) {
+        Future<void>.microtask(syncWithServer);
+      }
     }
   }
 
