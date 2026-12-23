@@ -240,9 +240,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _buildServerAndAccountSection(BuildContext context) {
     final authService = widget.controller.authService;
     final user = authService.currentUser;
-    final serverUrl = authService.hasServerUrl
-        ? authService.serverUrl
-        : 'Not configured (Standalone Local Mode)';
+    final serverStatus = authService.isSupabaseConfigured
+        ? (authService.isStandaloneMode
+              ? 'Standalone Local Mode (Offline)'
+              : 'Supabase Cloud')
+        : (authService.hasServerUrl
+              ? authService.serverUrl
+              : 'Not configured (Standalone Local Mode)');
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -264,7 +268,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ? '${user.displayName.isNotEmpty ? user.displayName : user.username} (${user.roles.map((r) => r.name).join(', ')})'
                 : 'Not signed in',
           ),
-          subtitle: Text('Server: $serverUrl'),
+          subtitle: Text('Backend: $serverStatus'),
         ),
         Wrap(
           spacing: 12,

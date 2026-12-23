@@ -1,19 +1,32 @@
 import 'package:flutter/material.dart';
 import 'package:membership_tracker/controllers/club_controller.dart';
 import 'package:membership_tracker/screens/lock_screen.dart';
+import 'package:membership_tracker/services/supabase_config.dart';
 import 'package:membership_tracker/theme.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
 import 'package:intl/intl.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await initializeDateFormatting('en_AU', null);
   Intl.defaultLocale = 'en_AU';
 
+  const supabaseConfig = SupabaseConfig();
+  if (supabaseConfig.isConfigured) {
+    await Supabase.initialize(
+      url: supabaseConfig.url,
+      publishableKey: supabaseConfig.anonKey,
+      authOptions: const FlutterAuthClientOptions(
+        authFlowType: AuthFlowType.pkce,
+      ),
+    );
+  }
+
   final clubController = ClubController();
-  await clubController.init(); 
+  await clubController.init();
 
   runApp(MainApp(controller: clubController));
 }

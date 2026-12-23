@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:membership_tracker/services/auth_service.dart';
+import 'package:membership_tracker/services/supabase_auth_backend.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 typedef OidcSignInHandler = Future<void> Function(OidcProviderInfo provider);
@@ -25,19 +26,23 @@ class LoginScreen extends StatefulWidget {
 
 class _LoginScreenState extends State<LoginScreen> {
   late final TextEditingController _serverUrlController;
+  final TextEditingController _displayNameController = TextEditingController();
   final TextEditingController _usernameController = TextEditingController();
   final TextEditingController _passwordController = TextEditingController();
 
   bool _isSubmitting = false;
   bool _isLoadingProviders = false;
   bool _adminFormExpanded = false;
+  bool _isSignUpMode = false;
   String? _errorMessage;
+  String? _infoMessage;
   List<OidcProviderInfo> _oidcProviders = [];
   Timer? _oidcDebounceTimer;
 
   @override
   void initState() {
     super.initState();
+    final isSupabase = widget.authService.isSupabaseConfigured;
     final initialUrl = widget.authService.serverUrl.isNotEmpty
         ? widget.authService.serverUrl
         : (widget.authService.isWeb
@@ -46,6 +51,12 @@ class _LoginScreenState extends State<LoginScreen> {
                 )
               : '');
     _serverUrlController = TextEditingController(text: initialUrl);
+    if (isSupabase) {
+      _oidcProviders = OidcProviderId.values
+          .map((p) => OidcProviderInfo(id: p.id, label: p.label))
+          .toList();
+      return;
+    }
     if (!widget.authService.isWeb) {
       _serverUrlController.addListener(_onServerUrlChanged);
     }
@@ -88,10 +99,11 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   void dispose() {
     _oidcDebounceTimer?.cancel();
-    if (!widget.authService.isWeb) {
+    if (!widget.authService.isWeb && !widget.authService.isSupabaseConfigured) {
       _serverUrlController.removeListener(_onServerUrlChanged);
     }
     _serverUrlController.dispose();
+    _displayNameController.dispose();
     _usernameController.dispose();
     _passwordController.dispose();
     super.dispose();
@@ -102,18 +114,29 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() {
       _isSubmitting = true;
       _errorMessage = null;
+      _infoMessage = null;
     });
 
     try {
-      if (!widget.authService.isWeb) {
-        await widget.authService.setServerUrl(_serverUrlController.text);
-      }
       if (widget.oidcSignInHandler != null) {
         await widget.oidcSignInHandler!(provider);
         if (mounted) {
           widget.onSignedIn?.call();
         }
         return;
+      }
+
+      if (widget.authService.isSupabaseConfigured) {
+        final oidcProvider = OidcProviderId.fromId(provider.id);
+        if (oidcProvider == null) {
+          throw AuthException('Unsupported OIDC provider: ${provider.id}');
+        }
+        await widget.authService.signInWithOidcProvider(oidcProvider);
+        return;
+      }
+
+      if (!widget.authService.isWeb) {
+        await widget.authService.setServerUrl(_serverUrlController.text);
       }
 
       if (widget.authService.isWeb) {
@@ -207,9 +230,39 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() {
       _isSubmitting = true;
       _errorMessage = null;
+      _infoMessage = null;
     });
 
     try {
+      if (widget.authService.isSupabaseConfigured) {
+        if (_isSignUpMode) {
+          final result = await widget.authService.signUpWithEmailPassword(
+            email: _usernameController.text,
+            password: _passwordController.text,
+            displayName: _displayNameController.text,
+          );
+          if (mounted) {
+            if (result.requiresEmailConfirmation) {
+              setState(() {
+                _infoMessage =
+                    'Check your email to confirm your account, then sign in.';
+              });
+            } else if (!widget.authService.requiresMfaVerification) {
+              widget.onSignedIn?.call();
+            }
+          }
+        } else {
+          await widget.authService.signInWithEmailPassword(
+            email: _usernameController.text,
+            password: _passwordController.text,
+          );
+          if (mounted && !widget.authService.requiresMfaVerification) {
+            widget.onSignedIn?.call();
+          }
+        }
+        return;
+      }
+
       await widget.authService.login(
         username: _usernameController.text,
         password: _passwordController.text,
@@ -240,14 +293,29 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   List<Widget> _buildPasswordSignInFields() {
+    final isSupabase = widget.authService.isSupabaseConfigured;
     return [
+      if (isSupabase && _isSignUpMode) ...[
+        TextField(
+          key: const Key('login_display_name_field'),
+          controller: _displayNameController,
+          decoration: const InputDecoration(
+            labelText: 'Display Name',
+            prefixIcon: Icon(Icons.badge_outlined),
+            border: OutlineInputBorder(),
+            isDense: true,
+          ),
+        ),
+        const SizedBox(height: 12),
+      ],
       TextField(
         key: const Key('login_username_field'),
         controller: _usernameController,
-        decoration: const InputDecoration(
-          labelText: 'Username or Email',
-          prefixIcon: Icon(Icons.person_outline),
-          border: OutlineInputBorder(),
+        keyboardType: isSupabase ? TextInputType.emailAddress : TextInputType.text,
+        decoration: InputDecoration(
+          labelText: isSupabase ? 'Email' : 'Username or Email',
+          prefixIcon: const Icon(Icons.person_outline),
+          border: const OutlineInputBorder(),
           isDense: true,
         ),
       ),
@@ -264,7 +332,15 @@ class _LoginScreenState extends State<LoginScreen> {
         ),
         onSubmitted: (_) => _submitLogin(),
       ),
-      const SizedBox(height: 16),
+      if (isSupabase) ...[
+        const SizedBox(height: 8),
+        const Text(
+          'Email & Password accounts require a TOTP authenticator app.',
+          style: TextStyle(fontSize: 12, color: Colors.grey),
+          textAlign: TextAlign.center,
+        ),
+      ],
+      const SizedBox(height: 14),
       SizedBox(
         height: 44,
         child: ElevatedButton.icon(
@@ -276,11 +352,51 @@ class _LoginScreenState extends State<LoginScreen> {
                   height: 18,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : const Icon(Icons.login),
-          label: const Text('Sign In'),
+              : Icon(_isSignUpMode ? Icons.person_add : Icons.login),
+          label: Text(_isSignUpMode ? 'Create Account' : 'Sign In'),
         ),
       ),
+      if (isSupabase) ...[
+        const SizedBox(height: 8),
+        TextButton(
+          key: const Key('login_mode_signup_toggle'),
+          onPressed: _isSubmitting
+              ? null
+              : () {
+                  setState(() {
+                    _isSignUpMode = !_isSignUpMode;
+                    _errorMessage = null;
+                    _infoMessage = null;
+                  });
+                },
+          child: Text(
+            _isSignUpMode
+                ? 'Already have an account? Sign In'
+                : 'Need an account? Create Account',
+          ),
+        ),
+      ],
     ];
+  }
+
+  Widget _buildInfoBanner() {
+    if (_infoMessage == null || _infoMessage!.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: Colors.blue.shade50,
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Text(
+          _infoMessage!,
+          style: TextStyle(color: Colors.blue.shade900),
+        ),
+      ),
+    );
   }
 
   Widget _buildErrorBanner() {
@@ -356,6 +472,7 @@ class _LoginScreenState extends State<LoginScreen> {
       ),
       const SizedBox(height: 16),
       _buildErrorBanner(),
+      _buildInfoBanner(),
       if (_isLoadingProviders)
         const Padding(
           padding: EdgeInsets.symmetric(vertical: 20),
@@ -374,12 +491,16 @@ class _LoginScreenState extends State<LoginScreen> {
               setState(() => _adminFormExpanded = !_adminFormExpanded);
             },
             icon: Icon(
-              _adminFormExpanded ? Icons.expand_less : Icons.admin_panel_settings_outlined,
+              _adminFormExpanded ? Icons.expand_less : Icons.email_outlined,
             ),
             label: Text(
-              _adminFormExpanded
-                  ? 'Hide Admin Sign In'
-                  : 'Admin Password Sign In',
+              widget.authService.isSupabaseConfigured
+                  ? (_adminFormExpanded
+                        ? 'Hide Email & Password Sign In'
+                        : 'Email & Password Sign In')
+                  : (_adminFormExpanded
+                        ? 'Hide Admin Sign In'
+                        : 'Admin Password Sign In'),
             ),
           ),
         ] else ...[
@@ -392,6 +513,16 @@ class _LoginScreenState extends State<LoginScreen> {
         if (showAdminForm) ...[
           const SizedBox(height: 12),
           ..._buildPasswordSignInFields(),
+        ],
+        if (!widget.authService.isWeb &&
+            widget.onUseStandaloneMode != null) ...[
+          const SizedBox(height: 12),
+          TextButton.icon(
+            key: const Key('login_standalone_mode_button'),
+            onPressed: _isSubmitting ? null : widget.onUseStandaloneMode,
+            icon: const Icon(Icons.offline_bolt_outlined),
+            label: const Text('Use Standalone Local Admin Mode'),
+          ),
         ],
       ],
     ];
@@ -471,10 +602,11 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     final isWeb = widget.authService.isWeb;
+    final useBrandedLanding = isWeb || widget.authService.isSupabaseConfigured;
     return Scaffold(
       appBar: AppBar(
         title: Text(
-          isWeb
+          useBrandedLanding
               ? 'Yoseikan Budo — Member Portal'
               : 'Sign In & Server Settings',
         ),
@@ -483,11 +615,13 @@ class _LoginScreenState extends State<LoginScreen> {
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(16.0),
           child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: isWeb ? 460 : 420),
+            constraints: BoxConstraints(maxWidth: useBrandedLanding ? 460 : 420),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: isWeb ? _buildWebLandingBody() : _buildNativeLoginBody(),
+              children: useBrandedLanding
+                  ? _buildWebLandingBody()
+                  : _buildNativeLoginBody(),
             ),
           ),
         ),

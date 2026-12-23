@@ -3,6 +3,7 @@ import 'package:membership_tracker/controllers/club_controller.dart';
 import 'package:membership_tracker/screens/dashboard_screen.dart';
 import 'package:membership_tracker/screens/login_screen.dart';
 import 'package:membership_tracker/screens/member_portal_screen.dart';
+import 'package:membership_tracker/screens/mfa_verification_screen.dart';
 import 'package:membership_tracker/services/auth_service.dart';
 
 class LockScreen extends StatefulWidget {
@@ -32,13 +33,14 @@ class _LockScreenState extends State<LockScreen> {
   }
 
   Future<void> _checkStatusAndAuthenticate() async {
-    if (_authService.isUnlocked) return;
+    if (_authService.isUnlocked || _authService.requiresMfaVerification) return;
 
     // On native devices, automatically prompt biometrics when:
     // 1. A cached UserAccount exists (offline biometric unlock), or
-    // 2. No server URL is configured (standalone local Admin mode).
+    // 2. Neither Supabase nor a legacy server URL is configured (standalone local Admin mode).
     if (!_authService.isWeb &&
-        (_authService.currentUser != null || !_authService.hasServerUrl)) {
+        (_authService.currentUser != null ||
+            (!_authService.isSupabaseConfigured && !_authService.hasServerUrl))) {
       await _authenticate();
     }
   }
@@ -65,14 +67,20 @@ class _LockScreenState extends State<LockScreen> {
     return ListenableBuilder(
       listenable: _authService,
       builder: (context, _) {
+        if (_authService.requiresMfaVerification) {
+          return MfaVerificationScreen(authService: _authService);
+        }
+
         if (_showLoginScreen) {
           return LoginScreen(
             authService: _authService,
             onSignedIn: _handleSignedIn,
             onUseStandaloneMode: !_authService.isWeb
                 ? () async {
-                    await _authService.setServerUrl('');
-                    await _authService.unlockWithBiometrics();
+                    if (!_authService.isSupabaseConfigured) {
+                      await _authService.setServerUrl('');
+                    }
+                    await _authService.unlockStandaloneLocalAdmin();
                     if (mounted) {
                       setState(() => _showLoginScreen = false);
                     }
@@ -89,14 +97,17 @@ class _LockScreenState extends State<LockScreen> {
           return MemberPortalScreen(controller: widget.controller);
         }
 
-        if (_authService.currentUser == null && _authService.hasServerUrl) {
+        if (_authService.currentUser == null &&
+            (_authService.isSupabaseConfigured || _authService.hasServerUrl)) {
           return LoginScreen(
             authService: _authService,
             onSignedIn: _handleSignedIn,
             onUseStandaloneMode: !_authService.isWeb
                 ? () async {
-                    await _authService.setServerUrl('');
-                    await _authService.unlockWithBiometrics();
+                    if (!_authService.isSupabaseConfigured) {
+                      await _authService.setServerUrl('');
+                    }
+                    await _authService.unlockStandaloneLocalAdmin();
                   }
                 : null,
           );
