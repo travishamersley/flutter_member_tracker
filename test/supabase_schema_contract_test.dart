@@ -2,9 +2,33 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  group('Multi-tenant Supabase schema, RLS, RPCs, and domain docs (#11)', () {
+  group('Multi-club Supabase schema, RLS, RPCs, and domain docs (#11)', () {
     const migrationPath =
         'supabase/migrations/20261223000001_multi_tenant_schema_and_rls.sql';
+
+    const domainTables = [
+      'clubs',
+      'user_accounts',
+      'roles',
+      'club_user_roles',
+      'user_member_access',
+      'members',
+      'class_sessions',
+      'transactions',
+      'class_attendance',
+      'grade_levels',
+      'student_grades',
+      'price_rules',
+      'club_settings',
+    ];
+
+    late String migrationSql;
+
+    setUpAll(() async {
+      final file = File(migrationPath);
+      expect(await file.exists(), isTrue);
+      migrationSql = await file.readAsString();
+    });
 
     test('supabase/config.toml configures local dev, TOTP MFA, and /dojo/ redirects', () async {
       final file = File('supabase/config.toml');
@@ -17,109 +41,81 @@ void main() {
       expect(toml, contains('dojo://login-callback'));
     });
 
-    test('SQL migration defines all multi-tenant tables with club_id, updated_at, and deleted_at', () async {
-      final file = File(migrationPath);
-      expect(await file.exists(), isTrue);
-      final sql = await file.readAsString();
-
-      const allTables = [
-        'clubs',
-        'user_profiles',
-        'roles',
-        'club_user_roles',
-        'user_member_access',
-        'members',
-        'class_sessions',
-        'transactions',
-        'class_attendance',
-        'grade_levels',
-        'student_grades',
-        'price_rules',
-        'club_settings',
-      ];
-      for (final table in allTables) {
+    test('SQL migration defines all Club-scoped tables with club_id, updated_at, deleted_at, and column-scoped SET NULL FKs', () {
+      for (final table in domainTables) {
         expect(
-          sql,
+          migrationSql,
           contains('CREATE TABLE IF NOT EXISTS public.$table'),
           reason: 'Missing table public.$table',
         );
       }
 
-      // Club tenant identifiers
-      expect(sql, contains('slug text NOT NULL UNIQUE'));
-      expect(sql, contains('join_code text NOT NULL UNIQUE'));
+      // Club identifiers
+      expect(migrationSql, contains('slug text NOT NULL UNIQUE'));
+      expect(migrationSql, contains('join_code text NOT NULL UNIQUE'));
 
-      // Composite tenant foreign keys prevent cross-club references
+      // Composite Club foreign keys prevent cross-club references and preserve club_id on session delete
       expect(
-        sql,
+        migrationSql,
         contains('FOREIGN KEY (club_id, member_id) REFERENCES public.members (club_id, id)'),
       );
       expect(
-        sql,
-        contains('FOREIGN KEY (club_id, class_session_id) REFERENCES public.class_sessions (club_id, id)'),
+        migrationSql,
+        contains('ON DELETE SET NULL (class_session_id)'),
       );
       expect(
-        sql,
+        migrationSql,
         contains('FOREIGN KEY (club_id, grade_id) REFERENCES public.grade_levels (club_id, id)'),
       );
 
       // Snapshot sync columns
-      expect(sql, contains('updated_at timestamptz NOT NULL DEFAULT now()'));
-      expect(sql, contains('deleted_at timestamptz'));
+      expect(migrationSql, contains('updated_at timestamptz NOT NULL DEFAULT now()'));
+      expect(migrationSql, contains('deleted_at timestamptz'));
     });
 
-    test('every domain table enables Row Level Security and enforces aal2 MFA for email/password sessions', () async {
-      final sql = await File(migrationPath).readAsString();
-
-      const rlsTables = [
-        'clubs',
-        'user_profiles',
-        'roles',
-        'club_user_roles',
-        'user_member_access',
-        'members',
-        'class_sessions',
-        'transactions',
-        'class_attendance',
-        'grade_levels',
-        'student_grades',
-        'price_rules',
-        'club_settings',
-      ];
-      for (final table in rlsTables) {
+    test('every domain table enables Row Level Security, has explicit policies, and enforces aal2 MFA for email/password sessions', () {
+      for (final table in domainTables) {
         expect(
-          sql,
+          migrationSql,
           contains('ALTER TABLE public.$table ENABLE ROW LEVEL SECURITY;'),
           reason: 'RLS not enabled on public.$table',
         );
+        expect(
+          migrationSql,
+          contains('ON public.$table'),
+          reason: 'No RLS policy declared on public.$table',
+        );
       }
 
-      // MFA aal2 helper
-      expect(sql, contains('CREATE OR REPLACE FUNCTION public.auth_satisfies_mfa()'));
-      expect(sql, contains("'aal2'"));
-      expect(sql, contains("'password'"));
-      expect(sql, contains("'email'"));
+      // Column-level REVOKE prevents mutating clubs.join_code or spoofing user_accounts.email/username
+      expect(migrationSql, contains('REVOKE SELECT, UPDATE ON public.clubs FROM anon, authenticated;'));
+      expect(migrationSql, contains('REVOKE UPDATE ON public.user_accounts FROM anon, authenticated;'));
 
-      // Role & member access helpers + self-edit & last-admin triggers
-      expect(sql, contains('CREATE OR REPLACE FUNCTION public.is_club_admin('));
-      expect(sql, contains('CREATE OR REPLACE FUNCTION public.is_club_member('));
-      expect(sql, contains('CREATE OR REPLACE FUNCTION public.has_member_access('));
-      expect(sql, contains('prevent_removing_last_club_admin'));
-      expect(sql, contains('enforce_member_self_edit_columns'));
+      // MFA aal2 helper inspects session amr methods and aal2
+      expect(migrationSql, contains('CREATE OR REPLACE FUNCTION public.auth_satisfies_mfa()'));
+      expect(migrationSql, contains("'aal2'"));
+      expect(migrationSql, contains("'password'"));
+      expect(migrationSql, contains("'oauth'"));
+
+      // Role & member access helpers + self-edit (checking OLD.club_id) & last-admin triggers
+      expect(migrationSql, contains('CREATE OR REPLACE FUNCTION public.is_club_admin('));
+      expect(migrationSql, contains('CREATE OR REPLACE FUNCTION public.has_club_role('));
+      expect(migrationSql, contains('CREATE OR REPLACE FUNCTION public.has_member_access('));
+      expect(migrationSql, contains('prevent_removing_last_club_admin'));
+      expect(migrationSql, contains('enforce_member_self_edit_columns'));
+      expect(migrationSql, contains('NOT public.is_club_admin(OLD.club_id)'));
     });
 
-    test('private club-media Storage bucket and Storage RLS policies are configured', () async {
-      final sql = await File(migrationPath).readAsString();
-      expect(sql, contains("INSERT INTO storage.buckets"));
-      expect(sql, contains("'club-media'"));
-      expect(sql, contains('public.can_access_club_media(name)'));
-      expect(sql, contains('public.can_admin_club_media(name)'));
-      expect(sql, contains('ON storage.objects'));
+    test('private club-media Storage bucket and Storage RLS policies are configured safely', () {
+      expect(migrationSql, contains('INSERT INTO storage.buckets'));
+      expect(migrationSql, contains("'club-media'"));
+      expect(migrationSql, contains('COALESCE(array_length(v_parts, 1), 0)'));
+      expect(migrationSql, contains('public.can_access_club_media(name)'));
+      expect(migrationSql, contains('public.can_admin_club_media(name)'));
+      expect(migrationSql, contains('ON storage.objects'));
     });
 
-    test('SECURITY DEFINER RPCs harden search_path and restrict execution to authenticated role', () async {
-      final sql = await File(migrationPath).readAsString();
-
+    test('SECURITY DEFINER RPCs harden search_path and restrict execution to authenticated role', () {
       const rpcs = [
         'create_club',
         'join_club_by_code',
@@ -132,24 +128,25 @@ void main() {
       ];
       for (final rpc in rpcs) {
         expect(
-          sql,
+          migrationSql,
           contains('CREATE OR REPLACE FUNCTION public.$rpc('),
           reason: 'Missing RPC public.$rpc',
         );
         expect(
-          sql,
+          migrationSql,
           contains('REVOKE ALL ON FUNCTION public.$rpc('),
           reason: 'Missing REVOKE FROM PUBLIC on public.$rpc',
         );
         expect(
-          sql,
+          migrationSql,
           contains('GRANT EXECUTE ON FUNCTION public.$rpc('),
           reason: 'Missing GRANT EXECUTE TO authenticated on public.$rpc',
         );
       }
 
-      expect(sql, contains("SET search_path = ''"));
-      expect(sql, contains('SECURITY DEFINER'));
+      expect(migrationSql, contains("SET search_path = ''"));
+      expect(migrationSql, contains('SECURITY DEFINER'));
+      expect(migrationSql, contains('User Account does not belong to this Club.'));
     });
 
     test('GLOSSARY.md defines Club and ADR-0003 supersedes ADR-0001 and ADR-0002', () async {

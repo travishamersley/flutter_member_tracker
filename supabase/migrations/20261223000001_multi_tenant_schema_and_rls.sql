@@ -1,8 +1,8 @@
--- Dojo & Club Membership Tracker — Multi-Tenant Supabase Schema, Strict RLS, Storage, and RPCs
+-- Dojo & Club Membership Tracker — Multi-Club Supabase Schema, Strict RLS, Storage, and RPCs
 -- Supersedes legacy MySQL schema (ADR-0001 / ADR-0002) per ADR-0003.
 
 -- =============================================================================
--- 1. Core Tenant, Identity, and Role Tables
+-- 1. Core Club, User Account, and Role Tables
 -- =============================================================================
 
 CREATE TABLE IF NOT EXISTS public.clubs (
@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS public.clubs (
     CONSTRAINT chk_clubs_slug_format CHECK (slug ~ '^[a-z0-9]+(?:-[a-z0-9]+)*$')
 );
 
-CREATE TABLE IF NOT EXISTS public.user_profiles (
+CREATE TABLE IF NOT EXISTS public.user_accounts (
     id uuid PRIMARY KEY REFERENCES auth.users (id) ON DELETE CASCADE,
     username text NOT NULL UNIQUE,
     email text,
@@ -26,8 +26,8 @@ CREATE TABLE IF NOT EXISTS public.user_profiles (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE INDEX IF NOT EXISTS idx_user_profiles_email_lower
-    ON public.user_profiles (lower(email));
+CREATE INDEX IF NOT EXISTS idx_user_accounts_email_lower
+    ON public.user_accounts (lower(email));
 
 CREATE TABLE IF NOT EXISTS public.roles (
     id text PRIMARY KEY,
@@ -44,7 +44,7 @@ ON CONFLICT (id) DO UPDATE SET
 
 CREATE TABLE IF NOT EXISTS public.club_user_roles (
     club_id uuid NOT NULL REFERENCES public.clubs (id) ON DELETE CASCADE,
-    user_id uuid NOT NULL REFERENCES public.user_profiles (id) ON DELETE CASCADE,
+    user_id uuid NOT NULL REFERENCES public.user_accounts (id) ON DELETE CASCADE,
     role_id text NOT NULL REFERENCES public.roles (id) ON DELETE CASCADE,
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (club_id, user_id, role_id)
@@ -55,8 +55,8 @@ CREATE INDEX IF NOT EXISTS idx_club_user_roles_user
 
 -- =============================================================================
 -- 2. Club-Scoped Domain Tables (Club Snapshot Entities)
---    Composite PRIMARY KEY (club_id, id) guarantees strict tenant isolation
---    even when different clubs import legacy Excel IDs.
+--    Composite PRIMARY KEY (club_id, id) guarantees strict Club isolation
+--    even when different Clubs import legacy Excel IDs.
 -- =============================================================================
 
 CREATE TABLE IF NOT EXISTS public.members (
@@ -97,7 +97,7 @@ CREATE INDEX IF NOT EXISTS idx_members_club_deleted
 
 CREATE TABLE IF NOT EXISTS public.user_member_access (
     club_id uuid NOT NULL REFERENCES public.clubs (id) ON DELETE CASCADE,
-    user_id uuid NOT NULL REFERENCES public.user_profiles (id) ON DELETE CASCADE,
+    user_id uuid NOT NULL REFERENCES public.user_accounts (id) ON DELETE CASCADE,
     member_id text NOT NULL,
     granted_by text,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -141,7 +141,9 @@ CREATE TABLE IF NOT EXISTS public.transactions (
     CONSTRAINT fk_transactions_club_member
         FOREIGN KEY (club_id, member_id) REFERENCES public.members (club_id, id) ON DELETE CASCADE,
     CONSTRAINT fk_transactions_club_session
-        FOREIGN KEY (club_id, class_session_id) REFERENCES public.class_sessions (club_id, id) ON DELETE SET NULL
+        FOREIGN KEY (club_id, class_session_id)
+        REFERENCES public.class_sessions (club_id, id)
+        ON DELETE SET NULL (class_session_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_transactions_club_member
@@ -163,7 +165,9 @@ CREATE TABLE IF NOT EXISTS public.class_attendance (
     CONSTRAINT fk_attendance_club_member
         FOREIGN KEY (club_id, member_id) REFERENCES public.members (club_id, id) ON DELETE CASCADE,
     CONSTRAINT fk_attendance_club_session
-        FOREIGN KEY (club_id, class_session_id) REFERENCES public.class_sessions (club_id, id) ON DELETE SET NULL
+        FOREIGN KEY (club_id, class_session_id)
+        REFERENCES public.class_sessions (club_id, id)
+        ON DELETE SET NULL (class_session_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_attendance_club_member
@@ -229,7 +233,7 @@ CREATE TABLE IF NOT EXISTS public.club_settings (
 );
 
 -- =============================================================================
--- 3. Auth Profile Sync Trigger
+-- 3. Auth User Account Sync Trigger
 -- =============================================================================
 
 CREATE OR REPLACE FUNCTION public.handle_auth_user_sync()
@@ -252,21 +256,21 @@ BEGIN
     ));
     v_username := COALESCE(v_email, 'user_' || replace(NEW.id::text, '-', ''));
 
-    -- Disambiguate username if another user already claimed it
+    -- Disambiguate username if another User Account already claimed it
     IF EXISTS (
-        SELECT 1 FROM public.user_profiles
+        SELECT 1 FROM public.user_accounts
         WHERE username = v_username AND id <> NEW.id
     ) THEN
         v_username := v_username || '_' || substr(replace(NEW.id::text, '-', ''), 1, 8);
     END IF;
 
-    INSERT INTO public.user_profiles (id, username, email, display_name, updated_at)
+    INSERT INTO public.user_accounts (id, username, email, display_name, updated_at)
     VALUES (NEW.id, v_username, v_email, v_display_name, now())
     ON CONFLICT (id) DO UPDATE SET
-        email = COALESCE(EXCLUDED.email, public.user_profiles.email),
+        email = COALESCE(EXCLUDED.email, public.user_accounts.email),
         display_name = CASE
             WHEN EXCLUDED.display_name <> '' THEN EXCLUDED.display_name
-            ELSE public.user_profiles.display_name
+            ELSE public.user_accounts.display_name
         END,
         updated_at = now();
 
@@ -295,12 +299,23 @@ AS $$
         AND (
             COALESCE(auth.jwt() ->> 'aal', '') = 'aal2'
             OR (
-                COALESCE(auth.jwt() -> 'app_metadata' ->> 'provider', 'email') <> 'email'
-                AND NOT EXISTS (
-                    SELECT 1
-                    FROM jsonb_array_elements(COALESCE(auth.jwt() -> 'amr', '[]'::jsonb)) AS elem
-                    WHERE elem ->> 'method' = 'password'
-                )
+                CASE
+                    WHEN jsonb_typeof(COALESCE(auth.jwt() -> 'amr', '[]'::jsonb)) = 'array'
+                         AND jsonb_array_length(COALESCE(auth.jwt() -> 'amr', '[]'::jsonb)) > 0
+                    THEN
+                        EXISTS (
+                            SELECT 1
+                            FROM jsonb_array_elements(auth.jwt() -> 'amr') AS elem
+                            WHERE elem ->> 'method' IN ('oauth', 'sso/saml')
+                        )
+                        AND NOT EXISTS (
+                            SELECT 1
+                            FROM jsonb_array_elements(auth.jwt() -> 'amr') AS elem
+                            WHERE elem ->> 'method' IN ('password', 'otp', 'magiclink')
+                        )
+                    ELSE
+                        COALESCE(auth.jwt() -> 'app_metadata' ->> 'provider', 'email') <> 'email'
+                END
             )
         );
 $$;
@@ -323,7 +338,7 @@ AS $$
         );
 $$;
 
-CREATE OR REPLACE FUNCTION public.is_club_member(target_club_id uuid)
+CREATE OR REPLACE FUNCTION public.has_club_role(target_club_id uuid)
 RETURNS boolean
 LANGUAGE sql
 STABLE
@@ -358,6 +373,27 @@ AS $$
         );
 $$;
 
+CREATE OR REPLACE FUNCTION public._parse_club_media_club_id(object_name text)
+RETURNS uuid
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+    v_parts text[];
+BEGIN
+    v_parts := storage.foldername(object_name);
+    IF COALESCE(array_length(v_parts, 1), 0) < 1 THEN
+        RETURN NULL;
+    END IF;
+    IF v_parts[1] !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' THEN
+        RETURN NULL;
+    END IF;
+    RETURN v_parts[1]::uuid;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION public.can_access_club_media(object_name text)
 RETURNS boolean
 LANGUAGE plpgsql
@@ -370,14 +406,14 @@ DECLARE
     v_club_id uuid;
     v_member_id text;
 BEGIN
+    v_club_id := public._parse_club_media_club_id(object_name);
+    IF v_club_id IS NULL THEN
+        RETURN false;
+    END IF;
     v_parts := storage.foldername(object_name);
-    IF array_length(v_parts, 1) < 2 THEN
+    IF COALESCE(array_length(v_parts, 1), 0) < 2 THEN
         RETURN false;
     END IF;
-    IF v_parts[1] !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' THEN
-        RETURN false;
-    END IF;
-    v_club_id := v_parts[1]::uuid;
     v_member_id := v_parts[2];
     RETURN public.is_club_admin(v_club_id) OR public.has_member_access(v_club_id, v_member_id);
 END;
@@ -391,17 +427,12 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
-    v_parts text[];
     v_club_id uuid;
 BEGIN
-    v_parts := storage.foldername(object_name);
-    IF array_length(v_parts, 1) < 1 THEN
+    v_club_id := public._parse_club_media_club_id(object_name);
+    IF v_club_id IS NULL THEN
         RETURN false;
     END IF;
-    IF v_parts[1] !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' THEN
-        RETURN false;
-    END IF;
-    v_club_id := v_parts[1]::uuid;
     RETURN public.is_club_admin(v_club_id);
 END;
 $$;
@@ -463,7 +494,7 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 BEGIN
-    IF auth.uid() IS NOT NULL AND NOT public.is_club_admin(NEW.club_id) THEN
+    IF auth.uid() IS NOT NULL AND NOT public.is_club_admin(OLD.club_id) THEN
         IF NEW.club_id IS DISTINCT FROM OLD.club_id
            OR NEW.id IS DISTINCT FROM OLD.id
            OR NEW.first_name IS DISTINCT FROM OLD.first_name
@@ -512,7 +543,7 @@ CREATE TRIGGER trg_auto_grant_self_registered_member_access
 -- =============================================================================
 
 ALTER TABLE public.clubs ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.user_profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.user_accounts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.roles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.club_user_roles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.user_member_access ENABLE ROW LEVEL SECURITY;
@@ -525,16 +556,20 @@ ALTER TABLE public.student_grades ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.price_rules ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.club_settings ENABLE ROW LEVEL SECURITY;
 
--- Restrict direct SELECT on clubs.join_code so non-Admin members cannot leak invite codes
-REVOKE SELECT ON public.clubs FROM anon, authenticated;
+-- Restrict direct SELECT/UPDATE columns on clubs so non-Admins cannot read or mutate join_code/created_by
+REVOKE SELECT, UPDATE ON public.clubs FROM anon, authenticated;
 GRANT SELECT (id, name, slug, created_by, created_at, updated_at) ON public.clubs TO authenticated;
 GRANT UPDATE (name, slug, updated_at) ON public.clubs TO authenticated;
+
+-- Restrict direct UPDATE columns on user_accounts so users cannot spoof email/username
+REVOKE UPDATE ON public.user_accounts FROM anon, authenticated;
+GRANT UPDATE (display_name, updated_at) ON public.user_accounts TO authenticated;
 
 -- clubs
 DROP POLICY IF EXISTS clubs_select_member ON public.clubs;
 CREATE POLICY clubs_select_member ON public.clubs
     FOR SELECT TO authenticated
-    USING (public.is_club_member(id));
+    USING (public.has_club_role(id));
 
 DROP POLICY IF EXISTS clubs_update_admin ON public.clubs;
 CREATE POLICY clubs_update_admin ON public.clubs
@@ -547,22 +582,22 @@ CREATE POLICY clubs_delete_admin ON public.clubs
     FOR DELETE TO authenticated
     USING (public.is_club_admin(id));
 
--- user_profiles (own profile readable for onboarding/MFA; club Admins can read users in their club only)
-DROP POLICY IF EXISTS user_profiles_select_self_or_club_admin ON public.user_profiles;
-CREATE POLICY user_profiles_select_self_or_club_admin ON public.user_profiles
+-- user_accounts (own account readable for onboarding/MFA; club Admins can read accounts in their Club only)
+DROP POLICY IF EXISTS user_accounts_select_self_or_club_admin ON public.user_accounts;
+CREATE POLICY user_accounts_select_self_or_club_admin ON public.user_accounts
     FOR SELECT TO authenticated
     USING (
         id = auth.uid()
         OR EXISTS (
             SELECT 1
             FROM public.club_user_roles cur
-            WHERE cur.user_id = public.user_profiles.id
+            WHERE cur.user_id = public.user_accounts.id
               AND public.is_club_admin(cur.club_id)
         )
     );
 
-DROP POLICY IF EXISTS user_profiles_update_self ON public.user_profiles;
-CREATE POLICY user_profiles_update_self ON public.user_profiles
+DROP POLICY IF EXISTS user_accounts_update_self ON public.user_accounts;
+CREATE POLICY user_accounts_update_self ON public.user_accounts
     FOR UPDATE TO authenticated
     USING (id = auth.uid() AND public.auth_satisfies_mfa())
     WITH CHECK (id = auth.uid());
@@ -571,7 +606,7 @@ CREATE POLICY user_profiles_update_self ON public.user_profiles
 DROP POLICY IF EXISTS roles_select_authenticated ON public.roles;
 CREATE POLICY roles_select_authenticated ON public.roles
     FOR SELECT TO authenticated
-    USING (auth.uid() IS NOT NULL);
+    USING (public.auth_satisfies_mfa());
 
 -- club_user_roles
 DROP POLICY IF EXISTS club_user_roles_select ON public.club_user_roles;
@@ -628,7 +663,7 @@ CREATE POLICY members_insert_admin_or_self_register ON public.members
     WITH CHECK (
         public.is_club_admin(club_id)
         OR (
-            public.is_club_member(club_id)
+            public.has_club_role(club_id)
             AND deleted_at IS NULL
             AND has_been_suspended = false
             AND suspended_details IS NULL
@@ -703,11 +738,11 @@ CREATE POLICY class_attendance_admin_write ON public.class_attendance
     USING (public.is_club_admin(club_id))
     WITH CHECK (public.is_club_admin(club_id));
 
--- grade_levels (readable by any authenticated member of the club; writable by Admin)
+-- grade_levels (readable by any User Account with a Role in the Club; writable by Admin)
 DROP POLICY IF EXISTS grade_levels_select ON public.grade_levels;
 CREATE POLICY grade_levels_select ON public.grade_levels
     FOR SELECT TO authenticated
-    USING (public.is_club_member(club_id));
+    USING (public.has_club_role(club_id));
 
 DROP POLICY IF EXISTS grade_levels_admin_write ON public.grade_levels;
 CREATE POLICY grade_levels_admin_write ON public.grade_levels
@@ -744,7 +779,7 @@ CREATE POLICY club_settings_select ON public.club_settings
     USING (
         public.is_club_admin(club_id)
         OR (
-            public.is_club_member(club_id)
+            public.has_club_role(club_id)
             AND setting_key = 'consent_document'
         )
     );
@@ -810,10 +845,11 @@ CREATE POLICY club_media_delete ON storage.objects
     );
 
 -- =============================================================================
--- 8. SECURITY DEFINER RPCs (Tenant Onboarding, Linking, and Admin Management)
+-- 8. Private Internal Helpers & SECURITY DEFINER RPCs
+--    (Club Onboarding, Email Linking, and Admin User Account Management)
 -- =============================================================================
 
-CREATE OR REPLACE FUNCTION public.generate_unique_club_join_code()
+CREATE OR REPLACE FUNCTION public._generate_unique_club_join_code()
 RETURNS text
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -828,6 +864,75 @@ BEGIN
     END LOOP;
     RETURN v_code;
 END;
+$$;
+
+CREATE OR REPLACE FUNCTION public._auto_link_club_members_for_email(
+    p_club_id uuid,
+    p_user_id uuid,
+    p_email text,
+    p_granted_by text
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+    IF p_email IS NULL OR p_email = '' THEN
+        RETURN;
+    END IF;
+
+    INSERT INTO public.user_member_access (club_id, user_id, member_id, granted_by)
+    SELECT DISTINCT m.club_id, p_user_id, m.id, p_granted_by
+    FROM public.members m
+    WHERE m.club_id = p_club_id
+      AND m.deleted_at IS NULL
+      AND (
+          lower(trim(m.email)) = p_email
+          OR (
+              m.family_group_id IS NOT NULL
+              AND m.family_group_id <> ''
+              AND m.family_group_id IN (
+                  SELECT m2.family_group_id
+                  FROM public.members m2
+                  WHERE m2.club_id = p_club_id
+                    AND m2.deleted_at IS NULL
+                    AND lower(trim(m2.email)) = p_email
+                    AND m2.family_group_id IS NOT NULL
+                    AND m2.family_group_id <> ''
+              )
+          )
+      )
+    ON CONFLICT (club_id, user_id, member_id) DO NOTHING;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public._build_club_user_json(p_club_id uuid, p_user_id uuid)
+RETURNS jsonb
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+    SELECT jsonb_build_object(
+        'id', ua.id,
+        'username', ua.username,
+        'email', ua.email,
+        'displayName', ua.display_name,
+        'roles', (
+            SELECT COALESCE(jsonb_agg(r.name ORDER BY r.name), '[]'::jsonb)
+            FROM public.club_user_roles cur
+            JOIN public.roles r ON r.id = cur.role_id
+            WHERE cur.club_id = p_club_id AND cur.user_id = ua.id
+        ),
+        'linkedMemberIds', (
+            SELECT COALESCE(jsonb_agg(uma.member_id ORDER BY uma.member_id), '[]'::jsonb)
+            FROM public.user_member_access uma
+            WHERE uma.club_id = p_club_id AND uma.user_id = ua.id
+        )
+    )
+    FROM public.user_accounts ua
+    WHERE ua.id = p_user_id;
 $$;
 
 CREATE OR REPLACE FUNCTION public.create_club(p_name text, p_slug text DEFAULT NULL)
@@ -863,7 +968,7 @@ BEGIN
         v_slug := v_base_slug || '-' || substr(replace(gen_random_uuid()::text, '-', ''), 1, 6);
     END IF;
 
-    v_join_code := public.generate_unique_club_join_code();
+    v_join_code := public._generate_unique_club_join_code();
 
     INSERT INTO public.clubs (name, slug, join_code, created_by)
     VALUES (v_clean_name, v_slug, v_join_code, auth.uid())
@@ -894,7 +999,7 @@ DECLARE
     v_code text;
     v_club public.clubs;
     v_email text;
-    v_linked_ids text[];
+    v_already_in_club boolean;
 BEGIN
     IF NOT public.auth_satisfies_mfa() THEN
         RAISE EXCEPTION 'Multi-factor authentication (TOTP) is required.';
@@ -914,47 +1019,32 @@ BEGIN
         RAISE EXCEPTION 'Invalid club join code.';
     END IF;
 
+    SELECT EXISTS (
+        SELECT 1
+        FROM public.club_user_roles cur
+        WHERE cur.club_id = v_club.id AND cur.user_id = auth.uid()
+    ) INTO v_already_in_club;
+
     INSERT INTO public.club_user_roles (club_id, user_id, role_id)
     VALUES (v_club.id, auth.uid(), 'role_member')
     ON CONFLICT (club_id, user_id, role_id) DO NOTHING;
 
-    -- Also auto-link matching verified-email Members and their Family Group inside this Club
-    SELECT NULLIF(lower(trim(COALESCE(email, ''))), '')
-      INTO v_email
-      FROM auth.users
-     WHERE id = auth.uid()
-       AND email_confirmed_at IS NOT NULL;
+    -- Only auto-link matching verified-email Members on first entry into this Club
+    -- so Admin revocations are not overwritten on repeat joins.
+    IF NOT v_already_in_club THEN
+        SELECT NULLIF(lower(trim(COALESCE(email, ''))), '')
+          INTO v_email
+          FROM auth.users
+         WHERE id = auth.uid()
+           AND email_confirmed_at IS NOT NULL;
 
-    IF v_email IS NOT NULL THEN
-        INSERT INTO public.user_member_access (club_id, user_id, member_id, granted_by)
-        SELECT DISTINCT m.club_id, auth.uid(), m.id, 'join_code_email_link'
-        FROM public.members m
-        WHERE m.club_id = v_club.id
-          AND m.deleted_at IS NULL
-          AND (
-              lower(trim(m.email)) = v_email
-              OR (
-                  m.family_group_id IS NOT NULL
-                  AND m.family_group_id <> ''
-                  AND m.family_group_id IN (
-                      SELECT m2.family_group_id
-                      FROM public.members m2
-                      WHERE m2.club_id = v_club.id
-                        AND m2.deleted_at IS NULL
-                        AND lower(trim(m2.email)) = v_email
-                        AND m2.family_group_id IS NOT NULL
-                        AND m2.family_group_id <> ''
-                  )
-              )
-          )
-        ON CONFLICT (club_id, user_id, member_id) DO NOTHING;
+        PERFORM public._auto_link_club_members_for_email(
+            v_club.id,
+            auth.uid(),
+            v_email,
+            'join_code_email_link'
+        );
     END IF;
-
-    SELECT COALESCE(array_agg(uma.member_id ORDER BY uma.member_id), ARRAY[]::text[])
-      INTO v_linked_ids
-      FROM public.user_member_access uma
-     WHERE uma.club_id = v_club.id
-       AND uma.user_id = auth.uid();
 
     RETURN jsonb_build_object(
         'id', v_club.id,
@@ -966,7 +1056,11 @@ BEGIN
             JOIN public.roles r ON r.id = cur.role_id
             WHERE cur.club_id = v_club.id AND cur.user_id = auth.uid()
         ),
-        'linkedMemberIds', to_jsonb(v_linked_ids)
+        'linkedMemberIds', (
+            SELECT COALESCE(jsonb_agg(uma.member_id ORDER BY uma.member_id), '[]'::jsonb)
+            FROM public.user_member_access uma
+            WHERE uma.club_id = v_club.id AND uma.user_id = auth.uid()
+        )
     );
 END;
 $$;
@@ -996,8 +1090,8 @@ BEGIN
         RETURN jsonb_build_object('linkedClubs', '[]'::jsonb);
     END IF;
 
-    -- Only auto-link into Clubs where the User Account does not yet have a Role assignment,
-    -- so Admin revocations in existing Clubs are never overwritten on subsequent logins.
+    -- Only auto-link into Clubs where the User Account does not yet hold any Role,
+    -- preserving subsequent Admin-curated access decisions inside that Club.
     FOR v_club_rec IN
         SELECT DISTINCT m.club_id
         FROM public.members m
@@ -1014,28 +1108,12 @@ BEGIN
         VALUES (v_club_rec.club_id, auth.uid(), 'role_member')
         ON CONFLICT (club_id, user_id, role_id) DO NOTHING;
 
-        INSERT INTO public.user_member_access (club_id, user_id, member_id, granted_by)
-        SELECT DISTINCT m.club_id, auth.uid(), m.id, 'email_auto_link'
-        FROM public.members m
-        WHERE m.club_id = v_club_rec.club_id
-          AND m.deleted_at IS NULL
-          AND (
-              lower(trim(m.email)) = v_email
-              OR (
-                  m.family_group_id IS NOT NULL
-                  AND m.family_group_id <> ''
-                  AND m.family_group_id IN (
-                      SELECT m2.family_group_id
-                      FROM public.members m2
-                      WHERE m2.club_id = v_club_rec.club_id
-                        AND m2.deleted_at IS NULL
-                        AND lower(trim(m2.email)) = v_email
-                        AND m2.family_group_id IS NOT NULL
-                        AND m2.family_group_id <> ''
-                  )
-              )
-          )
-        ON CONFLICT (club_id, user_id, member_id) DO NOTHING;
+        PERFORM public._auto_link_club_members_for_email(
+            v_club_rec.club_id,
+            auth.uid(),
+            v_email,
+            'email_auto_link'
+        );
 
         v_linked_clubs := array_append(v_linked_clubs, v_club_rec.club_id);
     END LOOP;
@@ -1051,15 +1129,15 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
-    v_profile public.user_profiles;
+    v_account public.user_accounts;
     v_clubs jsonb;
 BEGIN
     IF NOT public.auth_satisfies_mfa() THEN
         RAISE EXCEPTION 'Multi-factor authentication (TOTP) is required.';
     END IF;
 
-    SELECT * INTO v_profile
-    FROM public.user_profiles
+    SELECT * INTO v_account
+    FROM public.user_accounts
     WHERE id = auth.uid();
 
     SELECT COALESCE(
@@ -1095,10 +1173,10 @@ BEGIN
 
     RETURN jsonb_build_object(
         'user', jsonb_build_object(
-            'id', v_profile.id,
-            'username', COALESCE(v_profile.username, ''),
-            'email', v_profile.email,
-            'displayName', COALESCE(v_profile.display_name, '')
+            'id', v_account.id,
+            'username', COALESCE(v_account.username, ''),
+            'email', v_account.email,
+            'displayName', COALESCE(v_account.display_name, '')
         ),
         'clubs', v_clubs
     );
@@ -1118,7 +1196,7 @@ SET search_path = ''
 AS $$
 DECLARE
     v_ident text;
-    v_target public.user_profiles;
+    v_target public.user_accounts;
     v_role_ids text[];
     v_valid_member_ids text[];
 BEGIN
@@ -1131,10 +1209,15 @@ BEGIN
         RAISE EXCEPTION 'Username or email is required.';
     END IF;
 
-    SELECT * INTO v_target
-    FROM public.user_profiles
-    WHERE lower(trim(username)) = v_ident
-       OR lower(trim(COALESCE(email, ''))) = v_ident
+    SELECT ua.* INTO v_target
+    FROM public.user_accounts ua
+    JOIN auth.users au ON au.id = ua.id
+    WHERE lower(trim(ua.username)) = v_ident
+       OR (
+           au.email_confirmed_at IS NOT NULL
+           AND lower(trim(COALESCE(ua.email, ''))) = v_ident
+       )
+    ORDER BY (lower(trim(ua.username)) = v_ident) DESC, ua.id
     LIMIT 1;
 
     IF v_target.id IS NULL THEN
@@ -1169,23 +1252,7 @@ BEGIN
         ON CONFLICT (club_id, user_id, member_id) DO NOTHING;
     END IF;
 
-    RETURN jsonb_build_object(
-        'id', v_target.id,
-        'username', v_target.username,
-        'email', v_target.email,
-        'displayName', v_target.display_name,
-        'roles', (
-            SELECT COALESCE(jsonb_agg(r.name ORDER BY r.name), '[]'::jsonb)
-            FROM public.club_user_roles cur
-            JOIN public.roles r ON r.id = cur.role_id
-            WHERE cur.club_id = p_club_id AND cur.user_id = v_target.id
-        ),
-        'linkedMemberIds', (
-            SELECT COALESCE(jsonb_agg(uma.member_id ORDER BY uma.member_id), '[]'::jsonb)
-            FROM public.user_member_access uma
-            WHERE uma.club_id = p_club_id AND uma.user_id = v_target.id
-        )
-    );
+    RETURN public._build_club_user_json(p_club_id, v_target.id);
 END;
 $$;
 
@@ -1209,33 +1276,17 @@ BEGIN
 
     SELECT COALESCE(
         jsonb_agg(
-            jsonb_build_object(
-                'id', up.id,
-                'username', up.username,
-                'email', up.email,
-                'displayName', up.display_name,
-                'roles', (
-                    SELECT COALESCE(jsonb_agg(r.name ORDER BY r.name), '[]'::jsonb)
-                    FROM public.club_user_roles cur2
-                    JOIN public.roles r ON r.id = cur2.role_id
-                    WHERE cur2.club_id = p_club_id AND cur2.user_id = up.id
-                ),
-                'linkedMemberIds', (
-                    SELECT COALESCE(jsonb_agg(uma.member_id ORDER BY uma.member_id), '[]'::jsonb)
-                    FROM public.user_member_access uma
-                    WHERE uma.club_id = p_club_id AND uma.user_id = up.id
-                )
-            )
-            ORDER BY lower(COALESCE(NULLIF(up.display_name, ''), up.username))
+            public._build_club_user_json(p_club_id, ua.id)
+            ORDER BY lower(COALESCE(NULLIF(ua.display_name, ''), ua.username))
         ),
         '[]'::jsonb
     )
     INTO v_users
-    FROM public.user_profiles up
+    FROM public.user_accounts ua
     WHERE EXISTS (
         SELECT 1
         FROM public.club_user_roles cur
-        WHERE cur.club_id = p_club_id AND cur.user_id = up.id
+        WHERE cur.club_id = p_club_id AND cur.user_id = ua.id
     );
 
     RETURN jsonb_build_object('users', v_users, 'roles', v_roles);
@@ -1254,21 +1305,20 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
-    v_target public.user_profiles;
     v_role_ids text[];
     v_valid_member_ids text[];
-    v_remaining_admins integer;
 BEGIN
     IF NOT public.is_club_admin(p_club_id) THEN
         RAISE EXCEPTION 'Club Admin authority is required.';
     END IF;
 
-    SELECT * INTO v_target
-    FROM public.user_profiles
-    WHERE id = p_user_id;
-
-    IF v_target.id IS NULL THEN
-        RAISE EXCEPTION 'User Account not found.';
+    -- Prevent attaching arbitrary User Account UUIDs that do not already belong to this Club
+    IF NOT EXISTS (
+        SELECT 1
+        FROM public.club_user_roles cur
+        WHERE cur.club_id = p_club_id AND cur.user_id = p_user_id
+    ) THEN
+        RAISE EXCEPTION 'User Account does not belong to this Club.';
     END IF;
 
     SELECT COALESCE(array_agg(r.id), ARRAY[]::text[])
@@ -1280,29 +1330,17 @@ BEGIN
         RAISE EXCEPTION 'At least one valid Role is required.';
     END IF;
 
-    PERFORM 1 FROM public.clubs WHERE id = p_club_id FOR UPDATE;
-
-    IF NOT ('role_admin' = ANY(v_role_ids)) THEN
-        SELECT count(*) INTO v_remaining_admins
-        FROM public.club_user_roles
-        WHERE club_id = p_club_id
-          AND role_id = 'role_admin'
-          AND user_id <> p_user_id;
-
-        IF v_remaining_admins = 0 THEN
-            RAISE EXCEPTION 'Cannot remove the last remaining Admin from this Club.';
-        END IF;
-    END IF;
+    -- Insert new Roles before deleting removed ones so trg_prevent_removing_last_club_admin
+    -- enforces the last-Admin invariant cleanly in a single place.
+    INSERT INTO public.club_user_roles (club_id, user_id, role_id)
+    SELECT p_club_id, p_user_id, rid
+    FROM unnest(v_role_ids) AS rid
+    ON CONFLICT (club_id, user_id, role_id) DO NOTHING;
 
     DELETE FROM public.club_user_roles
     WHERE club_id = p_club_id
       AND user_id = p_user_id
       AND NOT (role_id = ANY(v_role_ids));
-
-    INSERT INTO public.club_user_roles (club_id, user_id, role_id)
-    SELECT p_club_id, p_user_id, rid
-    FROM unnest(v_role_ids) AS rid
-    ON CONFLICT (club_id, user_id, role_id) DO NOTHING;
 
     SELECT COALESCE(array_agg(m.id), ARRAY[]::text[])
       INTO v_valid_member_ids
@@ -1322,23 +1360,7 @@ BEGIN
         ON CONFLICT (club_id, user_id, member_id) DO NOTHING;
     END IF;
 
-    RETURN jsonb_build_object(
-        'id', v_target.id,
-        'username', v_target.username,
-        'email', v_target.email,
-        'displayName', v_target.display_name,
-        'roles', (
-            SELECT COALESCE(jsonb_agg(r.name ORDER BY r.name), '[]'::jsonb)
-            FROM public.club_user_roles cur
-            JOIN public.roles r ON r.id = cur.role_id
-            WHERE cur.club_id = p_club_id AND cur.user_id = p_user_id
-        ),
-        'linkedMemberIds', (
-            SELECT COALESCE(jsonb_agg(uma.member_id ORDER BY uma.member_id), '[]'::jsonb)
-            FROM public.user_member_access uma
-            WHERE uma.club_id = p_club_id AND uma.user_id = p_user_id
-        )
-    );
+    RETURN public._build_club_user_json(p_club_id, p_user_id);
 END;
 $$;
 
@@ -1355,7 +1377,7 @@ BEGIN
         RAISE EXCEPTION 'Club Admin authority is required.';
     END IF;
 
-    v_new_code := public.generate_unique_club_join_code();
+    v_new_code := public._generate_unique_club_join_code();
 
     UPDATE public.clubs
        SET join_code = v_new_code,
@@ -1366,8 +1388,11 @@ BEGIN
 END;
 $$;
 
--- Lock down RPC execution strictly to authenticated users (never anon / PUBLIC)
-REVOKE ALL ON FUNCTION public.generate_unique_club_join_code() FROM PUBLIC, anon, authenticated;
+-- Lock down internal helpers from all client roles and RPCs strictly to authenticated users
+REVOKE ALL ON FUNCTION public._parse_club_media_club_id(text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public._generate_unique_club_join_code() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public._auto_link_club_members_for_email(uuid, uuid, text, text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public._build_club_user_json(uuid, uuid) FROM PUBLIC, anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.create_club(text, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.create_club(text, text) TO authenticated;
