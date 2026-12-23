@@ -4,6 +4,7 @@ import 'package:membership_tracker/screens/attendance_screen.dart';
 import 'package:membership_tracker/screens/financials_screen.dart';
 import 'package:membership_tracker/screens/members_screen.dart';
 import 'package:membership_tracker/screens/settings_screen.dart';
+import 'package:membership_tracker/widgets/club_switcher_actions.dart';
 
 class DashboardScreen extends StatelessWidget {
   final ClubController controller;
@@ -71,7 +72,7 @@ class DashboardScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: controller,
+      listenable: Listenable.merge([controller, controller.authService]),
       builder: (context, _) {
         final totalMembers = controller.members.length;
         final now = DateTime.now();
@@ -83,11 +84,16 @@ class DashboardScreen extends StatelessWidget {
                   a.date.day == now.day,
             )
             .length;
+        final activeClub = controller.authService.activeClub;
 
         return Scaffold(
       appBar: AppBar(
-        title: const Text("Dojo Dashboard"),
+        title: Text(
+          activeClub != null ? activeClub.clubName : "Dojo Dashboard",
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
+          ClubSwitcherActions(controller: controller),
           IconButton(
             icon: const Icon(Icons.settings),
             onPressed: () {

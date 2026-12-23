@@ -149,6 +149,8 @@ class AuthService extends ChangeNotifier {
   static const String serverUrlPrefsKey = 'auth_server_url';
   static const String bearerTokenPrefsKey = 'auth_bearer_token';
   static const String cachedUserPrefsKey = 'auth_cached_user';
+  static const String cachedClubsPrefsKey = 'auth_cached_clubs';
+  static const String activeClubIdPrefsKey = 'auth_active_club_id';
 
   final bool _isWeb;
   final Uri _webBaseUri;
@@ -169,6 +171,15 @@ class AuthService extends ChangeNotifier {
   bool _mfaFactorsLoadFailed = false;
   String? _loadedFactorsForUserId;
   List<VerifiedTotpFactor> _verifiedTotpFactors = const [];
+  List<ClubMembership> _clubMemberships = const [];
+  String? _activeClubId;
+  bool _clubMembershipsLoaded = false;
+  bool _clubMembershipsLoadFailed = false;
+  bool _isLoadingClubMemberships = false;
+  String? _loadedMembershipsForUserId;
+  ClubViewMode _activeViewMode = ClubViewMode.adminDashboard;
+  String? _preferredClubSlug;
+  String? _pendingJoinCode;
   String? lastError;
 
   AuthService({
@@ -191,7 +202,16 @@ class AuthService extends ChangeNotifier {
            biometricAuthenticator ??
            (() => _defaultBiometricAuthenticate(
                  localAuth ?? LocalAuthentication(),
-               ));
+               )) {
+    final clubParam = _webBaseUri.queryParameters['club']?.trim();
+    if (clubParam != null && clubParam.isNotEmpty) {
+      _preferredClubSlug = clubParam;
+    }
+    final joinParam = _webBaseUri.queryParameters['join']?.trim();
+    if (joinParam != null && joinParam.isNotEmpty) {
+      _pendingJoinCode = joinParam;
+    }
+  }
 
   static AuthBackend? _resolveDefaultBackend(SupabaseConfig config) {
     if (!config.isConfigured) return null;
@@ -244,6 +264,62 @@ class AuthService extends ChangeNotifier {
       _verifiedTotpFactors.isEmpty;
   List<VerifiedTotpFactor> get verifiedTotpFactors =>
       List.unmodifiable(_verifiedTotpFactors);
+  List<ClubMembership> get clubMemberships =>
+      List.unmodifiable(_clubMemberships);
+  ClubMembership? get activeClub {
+    if (_clubMemberships.isEmpty) return null;
+    if (_activeClubId != null) {
+      for (final club in _clubMemberships) {
+        if (club.clubId == _activeClubId) return club;
+      }
+    }
+    return _clubMemberships.first;
+  }
+
+  String? get activeClubId => activeClub?.clubId;
+  bool get clubMembershipsLoaded => _clubMembershipsLoaded;
+  bool get clubMembershipsLoadFailed => _clubMembershipsLoadFailed;
+  bool get isLoadingClubMemberships => _isLoadingClubMemberships;
+  bool get hasNoClubs =>
+      isSupabaseConfigured &&
+      !_isStandaloneMode &&
+      _clubMembershipsLoaded &&
+      _clubMemberships.isEmpty;
+  bool get hasMultipleClubs => _clubMemberships.length > 1;
+  bool get canSwitchViewMode => activeClub?.hasDualRoles == true;
+  ClubViewMode get activeViewMode {
+    final club = activeClub;
+    if (club == null) {
+      return (_currentUser?.isAdmin ?? false)
+          ? ClubViewMode.adminDashboard
+          : ClubViewMode.memberPortal;
+    }
+    if (club.hasDualRoles) {
+      return _activeViewMode;
+    }
+    return club.isAdmin
+        ? ClubViewMode.adminDashboard
+        : ClubViewMode.memberPortal;
+  }
+
+  bool get isViewingAdminDashboard {
+    if (!isSupabaseConfigured || _isStandaloneMode) {
+      return _currentUser?.isAdmin ?? false;
+    }
+    final club = activeClub;
+    if (club == null) {
+      return _currentUser?.isAdmin ?? false;
+    }
+    return activeViewMode == ClubViewMode.adminDashboard;
+  }
+
+  String get userIdentifierForOnboarding {
+    final user = _currentUser;
+    if (user == null) return '';
+    final email = user.email?.trim() ?? '';
+    if (email.isNotEmpty) return email;
+    return user.username.trim();
+  }
 
   @override
   void dispose() {
@@ -298,17 +374,21 @@ class AuthService extends ChangeNotifier {
     String? storedUrl;
     String? storedToken;
     String? storedUserRaw;
+    String? storedClubsRaw;
+    String? storedActiveClubId;
     try {
       final prefs = await SharedPreferences.getInstance();
       storedUrl = prefs.getString(serverUrlPrefsKey);
       storedToken = prefs.getString(bearerTokenPrefsKey);
       storedUserRaw = prefs.getString(cachedUserPrefsKey);
+      storedClubsRaw = prefs.getString(cachedClubsPrefsKey);
+      storedActiveClubId = prefs.getString(activeClubIdPrefsKey);
     } catch (_) {
       // SharedPreferences may not be initialized in pure unit tests without a mock; safe to ignore
     }
 
     if (_authBackend != null) {
-      // On native, restore any cached UserAccount first (staying locked behind
+      // On native, restore any cached UserAccount and Clubs first (staying locked behind
       // biometrics) so Roles and offline access survive cold starts and offline launches.
       if (!_isWeb &&
           storedToken != null &&
@@ -316,6 +396,7 @@ class AuthService extends ChangeNotifier {
           storedUserRaw != null &&
           storedUserRaw.isNotEmpty) {
         _restoreCachedSession(storedToken, storedUserRaw);
+        _restoreCachedClubs(storedClubsRaw, storedActiveClubId);
       }
 
       _sessionSubscription ??= _authBackend.onAuthStateChanged.listen((change) {
@@ -377,6 +458,87 @@ class AuthService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  void _restoreCachedClubs(String? storedClubsRaw, String? storedActiveClubId) {
+    if (storedClubsRaw == null || storedClubsRaw.isEmpty) return;
+    try {
+      final decoded = jsonDecode(storedClubsRaw);
+      if (decoded is List) {
+        final parsed = <ClubMembership>[];
+        for (final item in decoded) {
+          if (item is Map) {
+            parsed.add(
+              ClubMembership.fromJson(Map<String, dynamic>.from(item)),
+            );
+          }
+        }
+        _clubMemberships = parsed;
+        if (storedActiveClubId != null &&
+            parsed.any((c) => c.clubId == storedActiveClubId)) {
+          _activeClubId = storedActiveClubId;
+        } else if (parsed.isNotEmpty) {
+          _activeClubId = parsed.first.clubId;
+        }
+        if (parsed.isNotEmpty) {
+          _clubMembershipsLoaded = true;
+          _syncUserWithActiveClub();
+        }
+      }
+    } catch (_) {}
+  }
+
+  void _syncUserWithActiveClub({UserAccount? baseUser}) {
+    final source = baseUser ?? _currentUser;
+    if (source == null) return;
+    final club = activeClub;
+    if (club == null) {
+      _currentUser = UserAccount(
+        id: source.id,
+        username: source.username,
+        email: source.email,
+        displayName: source.displayName,
+        roles: const [],
+        linkedMemberIds: const [],
+      );
+      _activeViewMode = ClubViewMode.memberPortal;
+      return;
+    }
+
+    _currentUser = UserAccount(
+      id: source.id,
+      username: source.username,
+      email: source.email,
+      displayName: source.displayName,
+      roles: club.roles,
+      linkedMemberIds: club.linkedMemberIds,
+    );
+    if (!club.hasDualRoles) {
+      _activeViewMode = club.isAdmin
+          ? ClubViewMode.adminDashboard
+          : ClubViewMode.memberPortal;
+    }
+  }
+
+  Future<void> _persistClubCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        cachedClubsPrefsKey,
+        jsonEncode(_clubMemberships.map((c) => c.toJson()).toList()),
+      );
+      if (_activeClubId != null) {
+        await prefs.setString(activeClubIdPrefsKey, _activeClubId!);
+      } else {
+        await prefs.remove(activeClubIdPrefsKey);
+      }
+      if (_currentUser != null) {
+        await prefs.setString(
+          cachedUserPrefsKey,
+          jsonEncode(_currentUser!.toJson()),
+        );
+      }
+    } catch (_) {}
+  }
+
   UserAccount _userAccountFromSession(AuthSessionSnapshot session) {
     final existing = _currentUser;
     final preserveExistingRoles = existing != null && existing.id == session.userId;
@@ -423,12 +585,45 @@ class AuthService extends ChangeNotifier {
     }
   }
 
+  void _resetClubState({bool clearUrlIntent = false}) {
+    _clubMemberships = const [];
+    _activeClubId = null;
+    _clubMembershipsLoaded = false;
+    _clubMembershipsLoadFailed = false;
+    _isLoadingClubMemberships = false;
+    _loadedMembershipsForUserId = null;
+    _activeViewMode = ClubViewMode.adminDashboard;
+    if (clearUrlIntent) {
+      _preferredClubSlug = null;
+      _pendingJoinCode = null;
+    }
+  }
+
+  Future<void> _activateClubMembership(
+    ClubMembership club, {
+    required ClubViewMode viewMode,
+  }) async {
+    _clubMemberships = [
+      ..._clubMemberships.where((c) => c.clubId != club.clubId),
+      club,
+    ];
+    _activeClubId = club.clubId;
+    _clubMembershipsLoaded = true;
+    _clubMembershipsLoadFailed = false;
+    _loadedMembershipsForUserId = _currentUser?.id;
+    _activeViewMode = viewMode;
+    _syncUserWithActiveClub();
+    await _persistClubCache();
+    notifyListeners();
+  }
+
   Future<void> _clearSignedOutSession({required bool clearPrefs}) async {
     _sessionEpoch++;
     _requiresMfaVerification = false;
     _mfaFactorsLoadFailed = false;
     _loadedFactorsForUserId = null;
     _verifiedTotpFactors = const [];
+    _resetClubState(clearUrlIntent: clearPrefs);
     if (!_isStandaloneMode) {
       _bearerToken = null;
       _currentUser = null;
@@ -439,6 +634,8 @@ class AuthService extends ChangeNotifier {
         final prefs = await SharedPreferences.getInstance();
         await prefs.remove(bearerTokenPrefsKey);
         await prefs.remove(cachedUserPrefsKey);
+        await prefs.remove(cachedClubsPrefsKey);
+        await prefs.remove(activeClubIdPrefsKey);
       } catch (_) {}
     }
     notifyListeners();
@@ -496,7 +693,162 @@ class AuthService extends ChangeNotifier {
     } catch (_) {}
 
     notifyListeners();
-    return account;
+
+    if (_isUnlocked &&
+        (_loadedMembershipsForUserId != session.userId || !_clubMembershipsLoaded)) {
+      await refreshClubMemberships(runEmailAutoLink: true);
+      if (epoch != _sessionEpoch) return _currentUser;
+    }
+
+    return _currentUser;
+  }
+
+  Future<void> refreshClubMemberships({bool runEmailAutoLink = true}) async {
+    final backend = _authBackend;
+    if (backend == null ||
+        _requiresMfaVerification ||
+        _isStandaloneMode ||
+        _currentUser == null) {
+      return;
+    }
+
+    final epoch = _sessionEpoch;
+    _isLoadingClubMemberships = true;
+    _clubMembershipsLoadFailed = false;
+    lastError = null;
+    notifyListeners();
+
+    try {
+      if (runEmailAutoLink) {
+        try {
+          await backend.linkMyMembersByEmail();
+        } catch (e) {
+          // Non-fatal: still load existing club memberships
+          lastError = e.toString();
+        }
+        if (epoch != _sessionEpoch) return;
+      }
+
+      final pendingCode = _pendingJoinCode;
+      if (pendingCode != null && pendingCode.isNotEmpty) {
+        _pendingJoinCode = null;
+        try {
+          final joined = await backend.joinClubByCode(pendingCode);
+          if (epoch != _sessionEpoch) return;
+          _activeClubId = joined.clubId;
+        } catch (e) {
+          lastError = e.toString();
+        }
+      }
+
+      final result = await backend.getMyClubMemberships();
+      if (epoch != _sessionEpoch) return;
+
+      final previousClubId = _activeClubId;
+      _clubMemberships = result.clubs;
+      _loadedMembershipsForUserId = _currentUser?.id;
+      _clubMembershipsLoaded = true;
+
+      if (_preferredClubSlug != null && _preferredClubSlug!.isNotEmpty) {
+        final targetSlug = _preferredClubSlug!.toLowerCase();
+        for (final club in _clubMemberships) {
+          if (club.clubSlug.toLowerCase() == targetSlug) {
+            _activeClubId = club.clubId;
+            _preferredClubSlug = null;
+            break;
+          }
+        }
+      }
+
+      if (_activeClubId == null ||
+          !_clubMemberships.any((c) => c.clubId == _activeClubId)) {
+        _activeClubId =
+            _clubMemberships.isNotEmpty ? _clubMemberships.first.clubId : null;
+      }
+
+      if (_activeClubId != previousClubId) {
+        final nextClub = activeClub;
+        _activeViewMode = (nextClub != null && nextClub.isAdmin)
+            ? ClubViewMode.adminDashboard
+            : ClubViewMode.memberPortal;
+      }
+
+      final mergedUser = UserAccount(
+        id: result.user.id.isNotEmpty ? result.user.id : _currentUser!.id,
+        username: result.user.username.isNotEmpty
+            ? result.user.username
+            : _currentUser!.username,
+        email: (result.user.email != null && result.user.email!.isNotEmpty)
+            ? result.user.email
+            : _currentUser!.email,
+        displayName: result.user.displayName.isNotEmpty
+            ? result.user.displayName
+            : _currentUser!.displayName,
+        roles: const [],
+        linkedMemberIds: const [],
+      );
+      _syncUserWithActiveClub(baseUser: mergedUser);
+      _clubMembershipsLoadFailed = false;
+      await _persistClubCache();
+    } catch (e) {
+      if (epoch != _sessionEpoch) return;
+      if (_clubMemberships.isEmpty) {
+        _clubMembershipsLoadFailed = true;
+      }
+      lastError = e.toString();
+    } finally {
+      if (epoch == _sessionEpoch) {
+        _isLoadingClubMemberships = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<ClubMembership> createClub({
+    required String name,
+    String? slug,
+  }) async {
+    return _runBackendAuthAction((backend) async {
+      final created = await backend.createClub(name: name, slug: slug);
+      await _activateClubMembership(
+        created,
+        viewMode: ClubViewMode.adminDashboard,
+      );
+      return created;
+    });
+  }
+
+  Future<ClubMembership> joinClubByCode(String joinCode) async {
+    return _runBackendAuthAction((backend) async {
+      final joined = await backend.joinClubByCode(joinCode);
+      await _activateClubMembership(
+        joined,
+        viewMode: joined.isAdmin
+            ? ClubViewMode.adminDashboard
+            : ClubViewMode.memberPortal,
+      );
+      return joined;
+    });
+  }
+
+  Future<void> selectClub(String clubId) async {
+    if (!_clubMemberships.any((c) => c.clubId == clubId)) return;
+    if (_activeClubId == clubId) return;
+    _activeClubId = clubId;
+    final selected = activeClub;
+    _activeViewMode = (selected != null && selected.isAdmin)
+        ? ClubViewMode.adminDashboard
+        : ClubViewMode.memberPortal;
+    _syncUserWithActiveClub();
+    await _persistClubCache();
+    notifyListeners();
+  }
+
+  void setActiveViewMode(ClubViewMode mode) {
+    if (!canSwitchViewMode) return;
+    if (_activeViewMode == mode) return;
+    _activeViewMode = mode;
+    notifyListeners();
   }
 
   Future<void> refreshMfaStatus() async {
@@ -516,7 +868,19 @@ class AuthService extends ChangeNotifier {
     if (!_isWeb) {
       return 'dojo://login-callback';
     }
-    return _normalizeWebDirectoryUri(_webBaseUri)?.toString() ?? '/dojo/';
+    final baseDir = _normalizeWebDirectoryUri(_webBaseUri);
+    if (baseDir == null) return '/dojo/';
+    final preservedParams = <String, String>{};
+    if (_preferredClubSlug != null && _preferredClubSlug!.isNotEmpty) {
+      preservedParams['club'] = _preferredClubSlug!;
+    }
+    if (_pendingJoinCode != null && _pendingJoinCode!.isNotEmpty) {
+      preservedParams['join'] = _pendingJoinCode!;
+    }
+    if (preservedParams.isEmpty) {
+      return baseDir.toString();
+    }
+    return baseDir.replace(queryParameters: preservedParams).toString();
   }
 
   Future<T> _runBackendAuthAction<T>(
@@ -635,6 +999,13 @@ class AuthService extends ChangeNotifier {
     if (authenticated) {
       _isUnlocked = true;
       notifyListeners();
+      if (_authBackend != null &&
+          !_isStandaloneMode &&
+          _authBackend.currentSession != null &&
+          (_loadedMembershipsForUserId != _currentUser?.id ||
+              !_clubMembershipsLoaded)) {
+        await refreshClubMemberships(runEmailAutoLink: true);
+      }
     }
     return authenticated;
   }
@@ -645,6 +1016,7 @@ class AuthService extends ChangeNotifier {
     _isStandaloneMode = true;
     _requiresMfaVerification = false;
     _verifiedTotpFactors = const [];
+    _resetClubState(clearUrlIntent: false);
     _isUnlocked = true;
     notifyListeners();
   }
@@ -684,12 +1056,15 @@ class AuthService extends ChangeNotifier {
     _isStandaloneMode = false;
     _requiresMfaVerification = false;
     _verifiedTotpFactors = const [];
+    _resetClubState(clearUrlIntent: true);
     lastError = null;
 
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(bearerTokenPrefsKey);
       await prefs.remove(cachedUserPrefsKey);
+      await prefs.remove(cachedClubsPrefsKey);
+      await prefs.remove(activeClubIdPrefsKey);
     } catch (_) {}
 
     notifyListeners();

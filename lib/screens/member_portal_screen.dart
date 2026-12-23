@@ -7,6 +7,7 @@ import 'package:membership_tracker/controllers/club_controller.dart';
 import 'package:membership_tracker/models.dart';
 import 'package:membership_tracker/screens/consent_screen.dart';
 import 'package:membership_tracker/services/media_service.dart';
+import 'package:membership_tracker/widgets/club_switcher_actions.dart';
 import 'package:membership_tracker/widgets/member_form.dart';
 
 class MemberPortalScreen extends StatefulWidget {
@@ -259,11 +260,18 @@ class _MemberPortalScreenState extends State<MemberPortalScreen> {
       builder: (context, _) {
         final linkedMembers = _resolveLinkedMembers();
         final active = _activeMember(linkedMembers);
+        final activeClub = widget.controller.authService.activeClub;
 
         return Scaffold(
           appBar: AppBar(
-            title: const Text('Member Portal'),
+            title: Text(
+              activeClub != null
+                  ? '${activeClub.clubName} — Member Portal'
+                  : 'Member Portal',
+              overflow: TextOverflow.ellipsis,
+            ),
             actions: [
+              ClubSwitcherActions(controller: widget.controller),
               if (widget.controller.canSyncRemotely)
                 IconButton(
                   key: const Key('portal_sync_button'),

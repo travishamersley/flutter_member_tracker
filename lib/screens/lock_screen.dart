@@ -4,6 +4,7 @@ import 'package:membership_tracker/screens/dashboard_screen.dart';
 import 'package:membership_tracker/screens/login_screen.dart';
 import 'package:membership_tracker/screens/member_portal_screen.dart';
 import 'package:membership_tracker/screens/mfa_verification_screen.dart';
+import 'package:membership_tracker/screens/no_club_screen.dart';
 import 'package:membership_tracker/services/auth_service.dart';
 
 class LockScreen extends StatefulWidget {
@@ -72,6 +73,84 @@ class _LockScreenState extends State<LockScreen> {
     }
   }
 
+  Widget _buildUnlockedHome() {
+    if (_authService.isSupabaseConfigured &&
+        !_authService.isStandaloneMode &&
+        !_authService.clubMembershipsLoaded &&
+        _authService.isLoadingClubMemberships) {
+      return const Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              CircularProgressIndicator(),
+              SizedBox(height: 16),
+              Text('Loading your clubs...'),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (_authService.clubMembershipsLoadFailed) {
+      return Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Icon(
+                  Icons.cloud_off_outlined,
+                  size: 64,
+                  color: Colors.amber,
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  'Unable to Load Clubs',
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  _authService.lastError ??
+                      'Please check your connection and try again.',
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 24),
+                FilledButton.icon(
+                  key: const Key('club_load_retry_button'),
+                  onPressed: () => _authService.refreshClubMemberships(
+                    runEmailAutoLink: true,
+                  ),
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Retry'),
+                ),
+                const SizedBox(height: 8),
+                TextButton(
+                  key: const Key('club_load_sign_out_button'),
+                  onPressed: () => _authService.logout(),
+                  child: const Text('Sign Out'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (_authService.hasNoClubs) {
+      return NoClubScreen(
+        authService: _authService,
+        onClubReady: () => widget.controller.syncWithServer(),
+      );
+    }
+
+    if (_authService.isViewingAdminDashboard) {
+      return DashboardScreen(controller: widget.controller);
+    }
+    return MemberPortalScreen(controller: widget.controller);
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -83,10 +162,7 @@ class _LockScreenState extends State<LockScreen> {
 
         final unlockedUser = _authService.currentUser;
         if (_authService.isUnlocked && unlockedUser != null && !_showLoginScreen) {
-          if (unlockedUser.isAdmin) {
-            return DashboardScreen(controller: widget.controller);
-          }
-          return MemberPortalScreen(controller: widget.controller);
+          return _buildUnlockedHome();
         }
 
         if (_showLoginScreen && !_authService.isUnlocked) {
@@ -100,10 +176,7 @@ class _LockScreenState extends State<LockScreen> {
         }
 
         if (_authService.isUnlocked && unlockedUser != null) {
-          if (unlockedUser.isAdmin) {
-            return DashboardScreen(controller: widget.controller);
-          }
-          return MemberPortalScreen(controller: widget.controller);
+          return _buildUnlockedHome();
         }
 
         if (_authService.currentUser == null &&

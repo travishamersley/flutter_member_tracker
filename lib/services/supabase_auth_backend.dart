@@ -118,6 +118,83 @@ class TotpEnrollmentData {
   });
 }
 
+class ClubMembership {
+  final String clubId;
+  final String clubName;
+  final String clubSlug;
+  final String? joinCode;
+  final List<Role> roles;
+  final List<String> linkedMemberIds;
+
+  const ClubMembership({
+    required this.clubId,
+    required this.clubName,
+    required this.clubSlug,
+    this.joinCode,
+    required this.roles,
+    this.linkedMemberIds = const [],
+  });
+
+  bool hasRole(Role role) => roles.any((r) => r.name == role.name);
+
+  bool get isAdmin => hasRole(Role.admin);
+  bool get isMember => hasRole(Role.member);
+  bool get hasDualRoles => isAdmin && isMember;
+
+  factory ClubMembership.fromJson(Map<String, dynamic> json) {
+    final rawRoles = json['roles'];
+    final parsedRoles = <Role>[];
+    if (rawRoles is List) {
+      for (final item in rawRoles) {
+        final role = Role.fromJson(item);
+        if (role.name.isNotEmpty) {
+          parsedRoles.add(role);
+        }
+      }
+    }
+
+    final rawLinked = json['linkedMemberIds'];
+    final parsedLinked = <String>[];
+    if (rawLinked is List) {
+      for (final item in rawLinked) {
+        if (item != null) {
+          parsedLinked.add(item.toString());
+        }
+      }
+    }
+
+    return ClubMembership(
+      clubId: (json['id'] ?? json['clubId'] ?? '').toString(),
+      clubName: (json['name'] ?? json['clubName'] ?? '').toString(),
+      clubSlug: (json['slug'] ?? json['clubSlug'] ?? '').toString(),
+      joinCode: json['joinCode']?.toString(),
+      roles: parsedRoles,
+      linkedMemberIds: parsedLinked,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': clubId,
+    'name': clubName,
+    'slug': clubSlug,
+    'joinCode': joinCode,
+    'roles': roles.map((r) => r.toJson()).toList(),
+    'linkedMemberIds': linkedMemberIds,
+  };
+}
+
+class ClubMembershipsResult {
+  final UserAccount user;
+  final List<ClubMembership> clubs;
+
+  const ClubMembershipsResult({
+    required this.user,
+    required this.clubs,
+  });
+}
+
+enum ClubViewMode { adminDashboard, memberPortal }
+
 abstract interface class AuthBackend {
   AuthSessionSnapshot? get currentSession;
 
@@ -149,6 +226,14 @@ abstract interface class AuthBackend {
     required String factorId,
     required String code,
   });
+
+  Future<List<String>> linkMyMembersByEmail();
+
+  Future<ClubMembershipsResult> getMyClubMemberships();
+
+  Future<ClubMembership> createClub({required String name, String? slug});
+
+  Future<ClubMembership> joinClubByCode(String joinCode);
 }
 
 class SupabaseAuthBackend implements AuthBackend {
@@ -191,6 +276,11 @@ class SupabaseAuthBackend implements AuthBackend {
       throw AuthException(
         e.message,
         statusCode: int.tryParse(e.statusCode ?? ''),
+      );
+    } on sb.PostgrestException catch (e) {
+      throw AuthException(
+        e.message,
+        statusCode: int.tryParse(e.code ?? ''),
       );
     }
   }
@@ -375,5 +465,74 @@ class SupabaseAuthBackend implements AuthBackend {
       );
     }
     return snapshot;
+  });
+
+  @override
+  Future<List<String>> linkMyMembersByEmail() => _guardAuth(() async {
+    final res = await _client.rpc('link_my_members_by_email');
+    if (res is Map) {
+      final raw = res['linkedClubs'];
+      if (raw is List) {
+        return raw.where((e) => e != null).map((e) => e.toString()).toList();
+      }
+    }
+    return const [];
+  });
+
+  @override
+  Future<ClubMembershipsResult> getMyClubMemberships() => _guardAuth(() async {
+    final res = await _client.rpc('get_my_club_memberships');
+    if (res is! Map) {
+      throw const AuthException('Unexpected response loading club memberships.');
+    }
+    final data = Map<String, dynamic>.from(res);
+    final rawUser = data['user'];
+    final userMap = rawUser is Map
+        ? Map<String, dynamic>.from(rawUser)
+        : <String, dynamic>{};
+    final rawClubs = data['clubs'];
+    final clubs = <ClubMembership>[];
+    if (rawClubs is List) {
+      for (final item in rawClubs) {
+        if (item is Map) {
+          clubs.add(ClubMembership.fromJson(Map<String, dynamic>.from(item)));
+        }
+      }
+    }
+    return ClubMembershipsResult(
+      user: UserAccount.fromJson(userMap),
+      clubs: clubs,
+    );
+  });
+
+  @override
+  Future<ClubMembership> createClub({
+    required String name,
+    String? slug,
+  }) => _guardAuth(() async {
+    final cleanSlug = slug?.trim();
+    final res = await _client.rpc(
+      'create_club',
+      params: {
+        'p_name': name.trim(),
+        if (cleanSlug != null && cleanSlug.isNotEmpty) 'p_slug': cleanSlug,
+      },
+    );
+    if (res is! Map) {
+      throw const AuthException('Unexpected response creating Club.');
+    }
+    return ClubMembership.fromJson(Map<String, dynamic>.from(res));
+  });
+
+  @override
+  Future<ClubMembership> joinClubByCode(String joinCode) => _guardAuth(() async {
+    final res = await _client.rpc(
+      'join_club_by_code',
+      params: {'p_join_code': joinCode.trim()},
+    );
+    if (res is! Map) {
+      throw const AuthException('Unexpected response joining Club.');
+    }
+    return ClubMembership.fromJson(Map<String, dynamic>.from(res));
   });
 }

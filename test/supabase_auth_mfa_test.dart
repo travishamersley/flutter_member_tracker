@@ -181,6 +181,53 @@ class FakeAuthBackend implements AuthBackend {
     return promoted;
   }
 
+  @override
+  Future<List<String>> linkMyMembersByEmail() async => const [];
+
+  @override
+  Future<ClubMembershipsResult> getMyClubMemberships() async {
+    final s = _session;
+    final user = UserAccount(
+      id: s?.userId ?? 'uid_1',
+      username: s?.email ?? 'user@example.com',
+      email: s?.email,
+      displayName: s?.displayName ?? 'User',
+      roles: const [],
+    );
+    return ClubMembershipsResult(
+      user: user,
+      clubs: const [
+        ClubMembership(
+          clubId: 'club_default',
+          clubName: 'Yoseikan Dojo',
+          clubSlug: 'yoseikan-dojo',
+          roles: [Role.member],
+        ),
+      ],
+    );
+  }
+
+  @override
+  Future<ClubMembership> createClub({required String name, String? slug}) async {
+    return ClubMembership(
+      clubId: 'club_created',
+      clubName: name,
+      clubSlug: slug ?? 'created-club',
+      joinCode: 'NEW12345',
+      roles: const [Role.admin],
+    );
+  }
+
+  @override
+  Future<ClubMembership> joinClubByCode(String joinCode) async {
+    return const ClubMembership(
+      clubId: 'club_joined',
+      clubName: 'Joined Dojo',
+      clubSlug: 'joined-dojo',
+      roles: [Role.member],
+    );
+  }
+
   void dispose() {
     _controller.close();
   }
