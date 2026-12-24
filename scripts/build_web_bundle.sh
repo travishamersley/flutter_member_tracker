@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Packages Flutter Web + PHP backend into a self-contained subfolder bundle
-# (defaulting to /dojo/ -> dist/dojo/) so it can be uploaded into public_html/dojo/
-# without touching any public website root files or root .htaccess rules.
+# Packages the Flutter Web client as a pure static subfolder bundle
+# (defaulting to /dojo/ -> dist/dojo/) with zero server-side PHP files,
+# ready to upload into public_html/dojo/ alongside an existing public root website.
+#
+# Usage:
+#   SUPABASE_URL="https://<project>.supabase.co" \
+#   SUPABASE_ANON_KEY="<publishable-or-anon-key>" \
+#   ./scripts/build_web_bundle.sh [/dojo/] [out_dir]
 
 BASE_HREF="${1:-/dojo/}"
 if [[ "${BASE_HREF}" != /* ]]; then
@@ -35,27 +40,37 @@ if [[ -z "${FLUTTER_BIN}" ]]; then
   fi
 fi
 
-echo "Building Flutter Web with --base-href=${BASE_HREF} ..."
+DART_DEFINES=()
+if [[ -n "${SUPABASE_URL:-}" ]]; then
+  DART_DEFINES+=("--dart-define=SUPABASE_URL=${SUPABASE_URL}")
+fi
+if [[ -n "${SUPABASE_ANON_KEY:-}" ]]; then
+  DART_DEFINES+=("--dart-define=SUPABASE_ANON_KEY=${SUPABASE_ANON_KEY}")
+fi
+
+echo "Building pure static Flutter Web bundle with --base-href=${BASE_HREF} ..."
 cd "${REPO_ROOT}"
-"${FLUTTER_BIN}" build web --release --base-href="${BASE_HREF}"
+"${FLUTTER_BIN}" build web --release --base-href="${BASE_HREF}" ${DART_DEFINES[@]+"${DART_DEFINES[@]}"}
 
-echo "Packaging subfolder bundle into ${OUT_DIR} ..."
+echo "Packaging static subfolder bundle into ${OUT_DIR} ..."
 rm -rf "${OUT_DIR}"
-mkdir -p "${OUT_DIR}/api"
-
+mkdir -p "${OUT_DIR}"
 cp -a "${REPO_ROOT}/build/web/." "${OUT_DIR}/"
-cp -a "${REPO_ROOT}/server/api/." "${OUT_DIR}/api/"
-cp "${REPO_ROOT}/server/.htaccess" "${OUT_DIR}/.htaccess"
-cp "${REPO_ROOT}/server/.htaccess" "${OUT_DIR}/api/.htaccess"
-cp "${REPO_ROOT}/server/config.example.php" "${OUT_DIR}/config.example.php"
-cp "${REPO_ROOT}/server/schema.sql" "${OUT_DIR}/schema.sql"
+
+# Isolate the subfolder from root public-site rewrite rules (e.g. WordPress)
+cat > "${OUT_DIR}/.htaccess" <<EOF
+# Isolate ${BASE_HREF} from root public-site rewrite rules (e.g. WordPress)
+<IfModule mod_rewrite.c>
+    RewriteEngine Off
+</IfModule>
+EOF
 
 cat <<EOF
 
-Bundle ready at:
+Pure static bundle ready at:
   ${OUT_DIR}
 
 Upload the contents of '${OUT_DIR}' to your hosting directory matching '${BASE_HREF}'
-(e.g. public_html/${SLUG}/). Root public website files are untouched.
-Configure secrets in '${OUT_DIR}/config.php' or outside public_html as 'dojo_config.php'.
+(e.g. public_html/${SLUG}/). Root public website files are untouched, and zero PHP
+files are required on the web host.
 EOF

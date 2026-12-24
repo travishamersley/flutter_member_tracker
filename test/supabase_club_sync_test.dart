@@ -51,6 +51,29 @@ class _FakeAuthBackend implements AuthBackend {
       throw UnimplementedError();
 
   @override
+  Future<UserDirectoryResult> listClubUsers(String clubId) async =>
+      const UserDirectoryResult(users: [], availableRoles: [Role.admin, Role.member]);
+
+  @override
+  Future<UserAccount> addUserToClubByIdentifier({
+    required String clubId,
+    required String identifier,
+    required List<String> roles,
+    required List<String> linkedMemberIds,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<UserAccount> updateClubUserAccess({
+    required String clubId,
+    required String userId,
+    required List<String> roles,
+    required List<String> linkedMemberIds,
+  }) => throw UnimplementedError();
+
+  @override
+  Future<String> rotateClubJoinCode(String clubId) async => 'ROTATED1';
+
+  @override
   Future<TotpEnrollmentData> enrollTotp({String? friendlyName}) =>
       throw UnimplementedError();
 

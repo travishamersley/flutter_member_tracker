@@ -1,8 +1,0 @@
-# Isolate /dojo/ and /dojo/api/ from root public-site rewrite rules (e.g. WordPress)
-<IfModule mod_rewrite.c>
-    RewriteEngine Off
-</IfModule>
-
-<FilesMatch "^(config(\.example)?\.php|dojo_config\.php|Dockerfile|.*\.sql)$">
-    Require all denied
-</FilesMatch>

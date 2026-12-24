@@ -141,6 +141,21 @@ class ClubMembership {
   bool get isMember => hasRole(Role.member);
   bool get hasDualRoles => isAdmin && isMember;
 
+  ClubMembership copyWith({
+    String? clubName,
+    String? clubSlug,
+    String? joinCode,
+    List<Role>? roles,
+    List<String>? linkedMemberIds,
+  }) => ClubMembership(
+    clubId: clubId,
+    clubName: clubName ?? this.clubName,
+    clubSlug: clubSlug ?? this.clubSlug,
+    joinCode: joinCode ?? this.joinCode,
+    roles: roles ?? this.roles,
+    linkedMemberIds: linkedMemberIds ?? this.linkedMemberIds,
+  );
+
   factory ClubMembership.fromJson(Map<String, dynamic> json) {
     final rawRoles = json['roles'];
     final parsedRoles = <Role>[];
@@ -234,6 +249,24 @@ abstract interface class AuthBackend {
   Future<ClubMembership> createClub({required String name, String? slug});
 
   Future<ClubMembership> joinClubByCode(String joinCode);
+
+  Future<UserDirectoryResult> listClubUsers(String clubId);
+
+  Future<UserAccount> addUserToClubByIdentifier({
+    required String clubId,
+    required String identifier,
+    required List<String> roles,
+    required List<String> linkedMemberIds,
+  });
+
+  Future<UserAccount> updateClubUserAccess({
+    required String clubId,
+    required String userId,
+    required List<String> roles,
+    required List<String> linkedMemberIds,
+  });
+
+  Future<String> rotateClubJoinCode(String clubId);
 }
 
 class SupabaseAuthBackend implements AuthBackend {
@@ -534,5 +567,87 @@ class SupabaseAuthBackend implements AuthBackend {
       throw const AuthException('Unexpected response joining Club.');
     }
     return ClubMembership.fromJson(Map<String, dynamic>.from(res));
+  });
+
+  @override
+  Future<UserDirectoryResult> listClubUsers(String clubId) =>
+      _guardAuth(() async {
+        final res = await _client.rpc(
+          'list_club_users',
+          params: {'p_club_id': clubId},
+        );
+        if (res is! Map) {
+          throw const AuthException('Unexpected response loading club users.');
+        }
+        final data = Map<String, dynamic>.from(res);
+        final rawUsers = data['users'] as List? ?? const [];
+        final rawRoles = data['roles'] as List? ?? const ['Admin', 'Member'];
+        return UserDirectoryResult(
+          users: rawUsers
+              .whereType<Map>()
+              .map((u) => UserAccount.fromJson(Map<String, dynamic>.from(u)))
+              .toList(),
+          availableRoles: rawRoles
+              .map((r) => Role.fromJson(r))
+              .where((r) => r.name.isNotEmpty)
+              .toList(),
+        );
+      });
+
+  @override
+  Future<UserAccount> addUserToClubByIdentifier({
+    required String clubId,
+    required String identifier,
+    required List<String> roles,
+    required List<String> linkedMemberIds,
+  }) => _guardAuth(() async {
+    final res = await _client.rpc(
+      'add_user_to_club_by_identifier',
+      params: {
+        'p_club_id': clubId,
+        'p_identifier': identifier.trim(),
+        'p_roles': roles,
+        'p_member_ids': linkedMemberIds,
+      },
+    );
+    if (res is! Map) {
+      throw const AuthException('Unexpected response adding User Account.');
+    }
+    return UserAccount.fromJson(Map<String, dynamic>.from(res));
+  });
+
+  @override
+  Future<UserAccount> updateClubUserAccess({
+    required String clubId,
+    required String userId,
+    required List<String> roles,
+    required List<String> linkedMemberIds,
+  }) => _guardAuth(() async {
+    final res = await _client.rpc(
+      'update_club_user_access',
+      params: {
+        'p_club_id': clubId,
+        'p_user_id': userId,
+        'p_roles': roles,
+        'p_member_ids': linkedMemberIds,
+      },
+    );
+    if (res is! Map) {
+      throw const AuthException('Unexpected response updating User Account.');
+    }
+    return UserAccount.fromJson(Map<String, dynamic>.from(res));
+  });
+
+  @override
+  Future<String> rotateClubJoinCode(String clubId) => _guardAuth(() async {
+    final res = await _client.rpc(
+      'rotate_club_join_code',
+      params: {'p_club_id': clubId},
+    );
+    final code = res?.toString().trim() ?? '';
+    if (code.isEmpty) {
+      throw const AuthException('Unexpected response rotating join code.');
+    }
+    return code;
   });
 }

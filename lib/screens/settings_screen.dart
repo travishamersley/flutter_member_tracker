@@ -301,8 +301,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             if (user != null &&
                 user.isAdmin &&
-                authService.hasServerUrl &&
-                !authService.isStandaloneMode)
+                !authService.isStandaloneMode &&
+                (authService.isSupabaseConfigured
+                    ? authService.activeClubId != null
+                    : authService.hasServerUrl))
               OutlinedButton.icon(
                 key: const Key('settings_manage_users_button'),
                 onPressed: () {

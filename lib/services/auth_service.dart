@@ -1435,7 +1435,20 @@ class AuthService extends ChangeNotifier {
     return decoded;
   }
 
+  String _requireActiveClubId() {
+    final clubId = activeClubId;
+    if (clubId == null || clubId.isEmpty) {
+      throw const AuthException('An active Club is required.');
+    }
+    return clubId;
+  }
+
   Future<UserDirectoryResult> fetchUserDirectory() async {
+    if (_authBackend != null) {
+      final clubId = _requireActiveClubId();
+      return _runBackendAuthAction((backend) => backend.listClubUsers(clubId));
+    }
+
     final token = _bearerToken;
     if (!hasServerUrl || token == null || token.isEmpty) {
       throw const AuthException('Admin server session required.');
@@ -1462,11 +1475,76 @@ class AuthService extends ChangeNotifier {
     return UserDirectoryResult(users: users, availableRoles: roles);
   }
 
+  Future<UserAccount> addUserToClubByIdentifier({
+    required String identifier,
+    List<String> roles = const ['Member'],
+    List<String> linkedMemberIds = const [],
+  }) async {
+    final clubId = _requireActiveClubId();
+    return _runBackendAuthAction(
+      (backend) => backend.addUserToClubByIdentifier(
+        clubId: clubId,
+        identifier: identifier,
+        roles: roles,
+        linkedMemberIds: linkedMemberIds,
+      ),
+    );
+  }
+
+  Future<String> rotateActiveClubJoinCode() async {
+    final clubId = _requireActiveClubId();
+    return _runBackendAuthAction((backend) async {
+      final newCode = await backend.rotateClubJoinCode(clubId);
+      _clubMemberships = _clubMemberships
+          .map((c) => c.clubId == clubId ? c.copyWith(joinCode: newCode) : c)
+          .toList();
+      await _persistClubCache();
+      notifyListeners();
+      return newCode;
+    });
+  }
+
+  String? buildActiveClubInviteLink() {
+    final code = activeClub?.joinCode?.trim();
+    if (code == null || code.isEmpty) return null;
+    final dirUri = _normalizeWebDirectoryUri(_webBaseUri);
+    if (dirUri == null) return null;
+    return dirUri.replace(queryParameters: {'join': code}).toString();
+  }
+
   Future<UserAccount> updateUserAccess({
     required String userId,
     required List<String> roles,
     required List<String> linkedMemberIds,
   }) async {
+    if (_authBackend != null) {
+      final clubId = _requireActiveClubId();
+      final updated = await _runBackendAuthAction(
+        (backend) => backend.updateClubUserAccess(
+          clubId: clubId,
+          userId: userId,
+          roles: roles,
+          linkedMemberIds: linkedMemberIds,
+        ),
+      );
+      if (_currentUser?.id == updated.id) {
+        _clubMemberships = _clubMemberships
+            .map(
+              (c) => c.clubId == clubId
+                  ? c.copyWith(
+                      roles: updated.roles,
+                      linkedMemberIds: updated.linkedMemberIds,
+                    )
+                  : c,
+            )
+            .toList();
+        _syncUserWithActiveClub();
+        await _persistClubCache();
+        notifyListeners();
+      }
+      return updated;
+    }
+
     final token = _bearerToken;
     if (!hasServerUrl || token == null || token.isEmpty) {
       throw const AuthException('Admin server session required.');
