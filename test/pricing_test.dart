@@ -1,13 +1,14 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:membership_tracker/controllers/club_controller.dart';
 import 'package:membership_tracker/models.dart';
+import 'package:membership_tracker/services/club_repository.dart';
 
 void main() {
   group('Pricing Verification (Refactored to Local)', () {
     late ClubController controller;
 
     setUp(() {
-      controller = ClubController();
+      controller = ClubController(repository: InMemoryClubRepository());
       controller.isLoading = false;
 
       // Add a test member directly

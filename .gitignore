@@ -43,3 +43,18 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Local club storage artifacts
+/club_snapshot.json
+/members.json
+/transactions.json
+/attendance.json
+/class_sessions.json
+/grade_levels.json
+/student_grades.json
+
+# Local PHP backend secrets/config and deploy bundles
+/server/config.php
+/dojo_config.php
+/dist/
+.env

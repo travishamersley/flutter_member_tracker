@@ -1,8 +1,9 @@
-import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:membership_tracker/controllers/club_controller.dart';
 import 'package:membership_tracker/models.dart';
+import 'package:membership_tracker/services/media_service.dart';
 import 'package:membership_tracker/widgets/member_form.dart';
 import 'package:membership_tracker/screens/consent_screen.dart';
 import 'dart:convert';
@@ -809,11 +810,14 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
                           if (_member.consentSignaturePath != null && _member.consentSignaturePath!.isNotEmpty)
                             Container(
                               color: Colors.white,
-                              child: Image.file(
-                                File(_member.consentSignaturePath!),
+                              child: MemberMediaImage(
+                                mediaService: widget.controller.mediaService,
+                                memberId: _member.id,
+                                kind: MemberMediaKind.signature,
+                                localPathHint: _member.consentSignaturePath,
                                 height: 80,
                                 fit: BoxFit.contain,
-                                errorBuilder: (context, error, stackTrace) => const Text("Signature image not found"),
+                                fallback: const Text("Signature image not found"),
                               ),
                             )
                           else
@@ -830,12 +834,18 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
                           const SizedBox(height: 8),
                           ClipRRect(
                             borderRadius: BorderRadius.circular(4),
-                            child: Image.file(
-                              File(_member.consentPhotoPath!),
+                            child: SizedBox(
                               width: 80,
                               height: 80,
-                              fit: BoxFit.cover,
-                              errorBuilder: (context, error, stackTrace) => const Text("Photo not found"),
+                              child: MemberMediaImage(
+                                mediaService: widget.controller.mediaService,
+                                memberId: _member.id,
+                                kind: MemberMediaKind.photo,
+                                localPathHint: _member.consentPhotoPath,
+                                height: 80,
+                                fit: BoxFit.cover,
+                                fallback: const Text("Photo not found"),
+                              ),
                             ),
                           ),
                         ],
@@ -876,13 +886,35 @@ class _MemberDetailsScreenState extends State<MemberDetailsScreen> {
     if (!mounted) return;
 
     if (result != null && result is Map) {
+      final sigBytes = result['signatureBytes'] as Uint8List?;
+      final photoBytes = result['photoBytes'] as Uint8List?;
+      final sigPathHint = result['signaturePath'] as String?;
+      final photoPathHint = result['photoPath'] as String?;
+
       _member.consentSigned = true;
-      _member.consentSignaturePath = result['signaturePath'];
-      _member.consentPhotoPath = result['photoPath'];
+      _member.consentSignaturePath = widget.controller.authService.isWeb
+          ? MediaService.canonicalMediaRef(_member.id, MemberMediaKind.signature)
+          : sigPathHint;
+      _member.consentPhotoPath = photoBytes != null
+          ? (widget.controller.authService.isWeb
+              ? MediaService.canonicalMediaRef(_member.id, MemberMediaKind.photo)
+              : photoPathHint)
+          : null;
       _member.consentDate = result['date'];
       _member.consentDocText = widget.controller.consentDocumentText;
 
       await widget.controller.updateMember(_member);
+      if (sigBytes != null || photoBytes != null) {
+        final updatedMember = await widget.controller.saveConsentMediaForMember(
+          member: _member,
+          signatureBytes: sigBytes,
+          photoBytes: photoBytes,
+          signaturePathHint: sigPathHint,
+          photoPathHint: photoPathHint,
+        );
+        _member.consentSignaturePath = updatedMember.consentSignaturePath;
+        _member.consentPhotoPath = updatedMember.consentPhotoPath;
+      }
       setState(() {});
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

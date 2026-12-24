@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:membership_tracker/controllers/club_controller.dart';
 import 'package:membership_tracker/models.dart';
+import 'package:membership_tracker/screens/login_screen.dart';
+import 'package:membership_tracker/screens/user_accounts_screen.dart';
 import 'dart:convert';
 import 'package:flutter_quill/flutter_quill.dart' as quill;
 
@@ -60,6 +62,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  _buildServerAndAccountSection(context),
+                  const SizedBox(height: 24),
                   _buildPriceRules(context),
                   const SizedBox(height: 24),
                   const Text(
@@ -186,8 +190,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 foregroundColor: Colors.purple.shade800,
                               ),
                               onPressed: () async {
-                                await widget.controller.exportToZip();
-                                if (context.mounted && widget.controller.lastError == null) {
+                                final exported = await widget.controller.exportToZip();
+                                if (context.mounted && exported) {
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     const SnackBar(content: Text("Backup created successfully.")),
                                   );
@@ -201,12 +205,135 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               label: const Text("Create Full Data Backup (Zip)"),
                             ),
                     ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 50,
+                      child: widget.controller.isSyncing
+                          ? const SizedBox.shrink()
+                          : OutlinedButton.icon(
+                              onPressed: () async {
+                                final imported = await widget.controller.importExcel();
+                                if (context.mounted && imported) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(content: Text("Backup imported successfully.")),
+                                  );
+                                } else if (context.mounted && widget.controller.lastError != null) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text(widget.controller.lastError!), backgroundColor: Colors.red),
+                                  );
+                                }
+                              },
+                              icon: const Icon(Icons.restore),
+                              label: const Text("Restore Data Backup (.zip / .xlsx)"),
+                            ),
+                    ),
                   ],
                 ),
               ),
           ],
         ),
       ),
+    );
+  }
+
+  Widget _buildServerAndAccountSection(BuildContext context) {
+    final authService = widget.controller.authService;
+    final user = authService.currentUser;
+    final serverStatus = authService.isSupabaseConfigured
+        ? (authService.isStandaloneMode
+              ? 'Standalone Local Mode (Offline)'
+              : 'Supabase Cloud')
+        : (authService.hasServerUrl
+              ? authService.serverUrl
+              : 'Not configured (Standalone Local Mode)');
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Server & Account',
+          style: TextStyle(
+            fontWeight: FontWeight.bold,
+            fontSize: 18,
+            color: Colors.blueAccent,
+          ),
+        ),
+        const SizedBox(height: 8),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.account_circle_outlined),
+          title: Text(
+            user != null
+                ? '${user.displayName.isNotEmpty ? user.displayName : user.username} (${user.roles.map((r) => r.name).join(', ')})'
+                : 'Not signed in',
+          ),
+          subtitle: Text('Backend: $serverStatus'),
+        ),
+        Wrap(
+          spacing: 12,
+          runSpacing: 8,
+          children: [
+            ElevatedButton.icon(
+              key: const Key('settings_open_login_button'),
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (ctx) => LoginScreen(
+                      authService: authService,
+                      onSignedIn: () => Navigator.pop(ctx),
+                      onMfaRequired: () => Navigator.popUntil(
+                        ctx,
+                        (route) => route.isFirst,
+                      ),
+                    ),
+                  ),
+                );
+                if (context.mounted && authService.requiresMfaVerification) {
+                  Navigator.popUntil(context, (route) => route.isFirst);
+                } else if (mounted) {
+                  setState(() {});
+                }
+              },
+              icon: const Icon(Icons.cloud_outlined),
+              label: const Text('Configure Server / Sign In'),
+            ),
+            if (user != null &&
+                user.isAdmin &&
+                !authService.isStandaloneMode &&
+                (authService.isSupabaseConfigured
+                    ? authService.activeClubId != null
+                    : authService.hasServerUrl))
+              OutlinedButton.icon(
+                key: const Key('settings_manage_users_button'),
+                onPressed: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          UserAccountsScreen(controller: widget.controller),
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.manage_accounts),
+                label: const Text('Manage User Accounts & Access'),
+              ),
+            if (user != null)
+              OutlinedButton.icon(
+                key: const Key('settings_logout_button'),
+                onPressed: () async {
+                  await authService.logout();
+                  if (context.mounted) {
+                    Navigator.popUntil(context, (route) => route.isFirst);
+                  }
+                },
+                icon: const Icon(Icons.logout),
+                label: const Text('Sign Out'),
+              ),
+          ],
+        ),
+      ],
     );
   }
 
